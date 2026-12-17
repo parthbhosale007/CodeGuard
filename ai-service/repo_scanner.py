@@ -526,11 +526,23 @@ def scan_extracted_directory(
 
 _JOBS_LOCK = threading.Lock()
 _JOBS: dict[str, RepoScanReport] = {}
+_JOB_TIMESTAMPS: dict[str, float] = {}
+_JOB_TTL_SECONDS = 1800.0
+_MAX_STORED_JOBS = 50
 _REPO_SEMAPHORE = threading.Semaphore(settings.max_concurrent_repo_scans)
+
+
+def _prune_expired_jobs_locked() -> None:
+    now = time.monotonic()
+    expired = [jid for jid, ts in _JOB_TIMESTAMPS.items() if now - ts > _JOB_TTL_SECONDS]
+    for jid in expired:
+        _JOBS.pop(jid, None)
+        _JOB_TIMESTAMPS.pop(jid, None)
 
 
 def get_repo_job(job_id: str) -> Optional[RepoScanReport]:
     with _JOBS_LOCK:
+        _prune_expired_jobs_locked()
         return _JOBS.get(job_id)
 
 
@@ -541,6 +553,7 @@ def _update_job(job_id: str, **updates: object) -> None:
             return
         for k, v in updates.items():
             setattr(job, k, v)
+        _JOB_TIMESTAMPS[job_id] = time.monotonic()
 
 
 def start_repo_scan_job(
@@ -564,11 +577,14 @@ def start_repo_scan_job(
     )
 
     with _JOBS_LOCK:
-        # Keep memory bounded to last 50 jobs
-        if len(_JOBS) >= 50:
+        _prune_expired_jobs_locked()
+        # Keep memory bounded to last _MAX_STORED_JOBS jobs
+        while len(_JOBS) >= _MAX_STORED_JOBS:
             oldest = next(iter(_JOBS))
             _JOBS.pop(oldest, None)
+            _JOB_TIMESTAMPS.pop(oldest, None)
         _JOBS[job_id] = initial
+        _JOB_TIMESTAMPS[job_id] = time.monotonic()
 
     def _worker() -> None:
         with _REPO_SEMAPHORE:
