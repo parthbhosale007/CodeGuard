@@ -104,6 +104,7 @@ jobs:
         run: |
           python - << 'PY'
           import json
+          import os
           from pathlib import Path
 
           data = json.loads(Path("codeguard-ci-report.json").read_text(encoding="utf-8"))
@@ -135,7 +136,7 @@ jobs:
 
           md = "\n".join(lines)
           Path("codeguard-ci-summary.md").write_text(md, encoding="utf-8")
-          summary_file = Path(os.environ["GITHUB_STEP_SUMMARY"]) if "GITHUB_STEP_SUMMARY" in __import__("os").environ else None
+          summary_file = Path(os.environ["GITHUB_STEP_SUMMARY"]) if "GITHUB_STEP_SUMMARY" in os.environ else None
           if summary_file:
               summary_file.write_text(md + "\n", encoding="utf-8")
           PY
