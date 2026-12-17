@@ -1,183 +1,205 @@
-import os
-from urllib.parse import urlparse
+"""FastAPI application for CodeGuard code review and repository security scanning."""
 
-import requests
-from fastapi import FastAPI
+from __future__ import annotations
+
+import threading
+import time
+from collections import defaultdict, deque
+
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse, PlainTextResponse
 
-from reviewer import analyze_code
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def parse_github_url(url: str) -> tuple[str, str]:
-    """Return (owner, repo) from a GitHub URL or 'owner/repo' shorthand."""
-    url = url.strip().rstrip("/")
-    if url.startswith("http"):
-        path = urlparse(url).path.strip("/")
-    else:
-        path = url
-    # Drop any sub-path like /tree/main or /blob/main/...
-    parts = path.split("/")
-    if len(parts) < 2 or not parts[0] or not parts[1]:
-        raise ValueError(f"Invalid GitHub URL: {url!r}")
-    return parts[0], parts[1]
-
-
-def fetch_repo_code(repo_url: str, max_depth: int = 3, max_files: int = 60) -> str:
-    """
-    Recursively fetch source files from a public GitHub repository.
-
-    Returns a single string with each file's path and first 2 000 chars,
-    or an error/status string if something goes wrong.
-    """
-    SUPPORTED_EXTENSIONS = (
-        ".py", ".js", ".ts", ".jsx", ".tsx",
-        ".java", ".cpp", ".c", ".cs",
-        ".html", ".css", ".json",
-        ".go", ".rs", ".php",
-    )
-    SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv"}
-
-    try:
-        owner, repo = parse_github_url(repo_url)
-    except ValueError as exc:
-        return f"Invalid URL: {exc}"
-
-    github_token = os.getenv("GITHUB_TOKEN", "")
-    headers = {
-        "User-Agent": "CodeGuard-App",
-        "Accept": "application/vnd.github.v3+json",
-        **({"Authorization": f"token {github_token}"} if github_token else {}),
-    }
-
-    collected: list[str] = []
-    file_count = 0
-
-    def fetch_dir(path: str = "", depth: int = 0) -> None:
-        nonlocal file_count
-
-        if depth > max_depth:
-            return
-        if file_count >= max_files:
-            return
-
-        api_url = f"https://api.github.com/repos/{owner}/{repo}/contents/{path}"
-        res = requests.get(api_url, headers=headers, timeout=10)
-
-        if res.status_code == 403:
-            rate_info = res.json().get("message", "")
-            print(f"GitHub 403 at '{path}': {rate_info}")
-            if "rate limit" in rate_info.lower():
-                print("Tip: set the GITHUB_TOKEN env variable to raise your limit.")
-            return
-
-        if res.status_code == 404:
-            print(f"GitHub 404 — repo or path not found: {path!r}")
-            return
-
-        if res.status_code != 200:
-            print(f"GitHub API error {res.status_code} at path {path!r}")
-            return
-
-        items = res.json()
-        if not isinstance(items, list):
-            print(f"Unexpected GitHub response at '{path}':", items)
-            return
-
-        for item in items:
-            if file_count >= max_files:
-                break
-
-            item_path: str = item.get("path", "")
-            item_name: str = item.get("name", "")
-            item_type: str = item.get("type", "")
-
-            # Skip unwanted directories
-            if any(skip in item_path.lower().split("/") for skip in SKIP_DIRS):
-                continue
-
-            if item_type == "file":
-                if not item_name.endswith(SUPPORTED_EXTENSIONS):
-                    continue
-
-                download_url = item.get("download_url")
-                if not download_url:
-                    continue
-
-                raw_res = requests.get(download_url, headers=headers, timeout=10)
-                if raw_res.status_code != 200:
-                    print(f"Could not download {item_path} ({raw_res.status_code})")
-                    continue
-
-                collected.append(f"\n\n# File: {item_path}\n{raw_res.text[:2000]}")
-                file_count += 1
-
-            elif item_type == "dir":
-                fetch_dir(item_path, depth + 1)
-
-    fetch_dir()
-
-    if not collected:
-        return "No valid code found"
-
-    return "".join(collected)
-
-
-# ---------------------------------------------------------------------------
-# App
-# ---------------------------------------------------------------------------
-
-app = FastAPI()
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+from config import settings
+from repo_scanner import RepoValidationError, get_repo_job, start_repo_scan_job
+from reviewer import ReviewerError, analyze_code
+from schemas import (
+    AnalysisResponse,
+    AnalysisStatus,
+    CodeRequest,
+    ErrorResponse,
+    RepoJobCreated,
+    RepoRequest,
+    RepoScanReport,
 )
 
 
-class CodeRequest(BaseModel):
-    code: str
+# ---------------------------------------------------------------------------
+# Rate Limiting & Concurrency Controls
+# ---------------------------------------------------------------------------
+
+class SlidingWindowRateLimiter:
+    def __init__(self, max_requests: int, window_seconds: int) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            dq = self._hits[key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if len(dq) >= self.max_requests:
+                return False
+            dq.append(now)
+            return True
 
 
-class RepoRequest(BaseModel):
-    repo_url: str
+rate_limiter = SlidingWindowRateLimiter(
+    max_requests=settings.rate_limit_requests,
+    window_seconds=settings.rate_limit_window_seconds,
+)
+_REVIEW_SEMAPHORE = threading.Semaphore(settings.max_concurrent_reviews)
 
+
+def _enforce_rate_limit(request: Request) -> None:
+    client_ip = request.client.host if request.client else "unknown"
+    if not rate_limiter.allow(client_ip):
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Please wait before submitting more requests.",
+        )
+
+
+# ---------------------------------------------------------------------------
+# FastAPI App
+# ---------------------------------------------------------------------------
+
+app = FastAPI(
+    title="CodeGuard API",
+    version=settings.app_version,
+    description="AI-assisted code security, repository analysis, and commit gatekeeper API.",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+
+@app.exception_handler(ReviewerError)
+async def reviewer_error_handler(_request: Request, exc: ReviewerError) -> JSONResponse:
+    payload = ErrorResponse(
+        status=AnalysisStatus.FAILED,
+        error=str(exc),
+        detail=str(exc),
+        error_code=exc.error_code,
+    )
+    return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+
+@app.exception_handler(HTTPException)
+async def http_error_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+    payload = ErrorResponse(
+        status=AnalysisStatus.FAILED,
+        error=str(exc.detail),
+        detail=str(exc.detail),
+        error_code=f"http_{exc.status_code}",
+    )
+    return JSONResponse(status_code=exc.status_code, content=payload.model_dump())
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
 
 @app.get("/")
-def home():
-    return {"message": "CodeGuard API Running 🚀"}
+@app.get("/health")
+def health() -> dict[str, object]:
+    return {
+        "message": "CodeGuard API Running",
+        "version": settings.app_version,
+        "ai_configured": bool(settings.groq_api_key),
+        "limits": {
+            "max_code_chars": settings.max_code_chars,
+            "repo_max_archive_bytes": settings.repo_max_archive_bytes,
+            "repo_max_files_scanned": settings.repo_max_files_scanned,
+            "repo_max_ai_files": settings.repo_max_ai_files,
+        },
+    }
 
 
-@app.post("/review")
-def review_code(req: CodeRequest):
-    return analyze_code(req.code)
+@app.post("/review", response_model=AnalysisResponse)
+def review_code(req: CodeRequest, request: Request) -> AnalysisResponse:
+    _enforce_rate_limit(request)
 
+    if len(req.code) > settings.max_code_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Submitted code exceeds maximum length ({settings.max_code_chars} characters).",
+        )
 
-@app.post("/review-repo")
-def review_repo(req: RepoRequest):
+    acquired = _REVIEW_SEMAPHORE.acquire(timeout=5.0)
+    if not acquired:
+        raise HTTPException(
+            status_code=503,
+            detail="Server is currently busy processing other reviews. Please retry shortly.",
+        )
+
     try:
-        owner, repo = parse_github_url(req.repo_url)
-    except ValueError as exc:
-        return {"error": str(exc)}
+        return analyze_code(
+            code=req.code,
+            language=req.language,
+            file_path=req.file_path,
+            mode=req.mode,
+            allow_partial=req.allow_partial,
+        )
+    finally:
+        _REVIEW_SEMAPHORE.release()
 
-    code = fetch_repo_code(req.repo_url)
 
-    if code.startswith("Invalid URL") or code.startswith("No valid"):
-        return {"error": code}
+@app.post("/review-repo", response_model=RepoJobCreated, status_code=202)
+def create_repo_review(req: RepoRequest, request: Request) -> RepoJobCreated:
+    _enforce_rate_limit(request)
+    try:
+        job = start_repo_scan_job(
+            repo_url=req.repo_url,
+            branch=req.branch,
+            mode=req.mode,
+        )
+    except RepoValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if len(code.strip()) < 50:
-        return {
-            "severity": "low",
-            "issues": ["No code fetched from repository"],
-            "security": ["Unable to analyze repository contents"],
-            "suggestions": ["Ensure the repository is public and contains supported file types"],
-        }
+    return RepoJobCreated(
+        job_id=job.job_id,
+        status=job.progress_stage,
+        poll_url=f"/review-repo/{job.job_id}",
+    )
 
-    return analyze_code(code)
+
+@app.get("/review-repo/{job_id}", response_model=RepoScanReport)
+def poll_repo_review(job_id: str) -> RepoScanReport:
+    job = get_repo_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Repository scan job '{job_id}' not found.")
+    return job
+
+
+@app.get("/review-repo/{job_id}/export")
+def export_repo_review(
+    job_id: str,
+    format: str = Query(default="json", pattern="^(json|markdown)$"),
+):
+    job = get_repo_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Repository scan job '{job_id}' not found.")
+
+    filename_base = f"codeguard-{job.owner}-{job.repo}-{job.job_id}"
+    if format == "markdown":
+        md = job.markdown_report or job.summary or "No report generated."
+        return PlainTextResponse(
+            content=md,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename_base}.md"'},
+        )
+
+    return JSONResponse(
+        content=job.model_dump(mode="json"),
+        headers={"Content-Disposition": f'attachment; filename="{filename_base}.json"'},
+    )

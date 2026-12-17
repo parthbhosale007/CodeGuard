@@ -1,4 +1,4 @@
-name: CodeGuard CI Pipeline
+name: CodeGuard Security Gate
 
 on:
   push:
@@ -6,125 +6,150 @@ on:
   pull_request:
     branches: ["main"]
 
-jobs:
-  code-review:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+jobs:
+  codeguard-scan:
+    name: CodeGuard Security Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
 
     steps:
-      - name: 📥 Checkout Code
-        uses: actions/checkout@v3
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # IMPORTANT for git diff
+          fetch-depth: 0
 
-      - name: 📦 Install Dependencies
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CodeGuard CLI
         run: |
-          sudo apt-get update
-          sudo apt-get install -y jq
+          python -m pip install --upgrade pip
+          pip install -r ai-service/requirements.txt
+          pip install --no-deps -e .
 
-      - name: 📤 Analyze PR Changes
-        id: ai_step
+      - name: Determine changed files and run CodeGuard scan
+        id: scan
         run: |
-          git fetch origin main
+          python - << 'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
 
-          BASE=$(git merge-base origin/main HEAD)
-          CHANGED_FILES=$(git diff --name-only $BASE HEAD)
+          event = os.environ.get("GITHUB_EVENT_NAME", "")
+          if event == "pull_request":
+              base_ref = os.environ.get("GITHUB_BASE_REF", "main")
+              subprocess.run(["git", "fetch", "origin", base_ref], check=False)
+              diff_range = f"origin/{base_ref}...HEAD"
+          else:
+              before = os.environ.get("GITHUB_EVENT_BEFORE", "")
+              if before and set(before) != {"0"}:
+                  diff_range = f"{before}..HEAD"
+              else:
+                  diff_range = "HEAD~1..HEAD"
 
-          echo "Changed files:"
-          echo "$CHANGED_FILES"
+          proc = subprocess.run(
+              ["git", "diff", "--name-only", "--diff-filter=ACMR", "-z", diff_range],
+              capture_output=True,
+              check=False,
+          )
+          if proc.returncode != 0:
+              # Fallback for single-commit repositories
+              proc = subprocess.run(
+                  ["git", "ls-files", "-z"],
+                  capture_output=True,
+                  check=True,
+              )
 
-          # ✅ Handle no changes
-          if [ -z "$CHANGED_FILES" ]; then
-            echo "No files changed"
-            echo "severity=low" >> $GITHUB_OUTPUT
-            echo "issues=0" >> $GITHUB_OUTPUT
-            echo "response=No changes detected" >> $GITHUB_OUTPUT
-            exit 0
-          fi
+          changed = [p.decode("utf-8", errors="replace") for p in proc.stdout.split(b"\x00") if p]
+          changed = [p for p in changed if Path(p).is_file()]
 
-          CODE=""
-          for file in $CHANGED_FILES; do
-            if [[ -f "$file" ]]; then
-              # ✅ Only analyze code files
-              if [[ "$file" == *.py || "$file" == *.js || "$file" == *.cpp ]]; then
-                echo "Reading $file"
-                CONTENT=$(cat "$file")
-                CODE="$CODE\n\nFile: $file\n$CONTENT"
-              fi
-            fi
-          done
+          if not changed:
+              report = {
+                  "status": "completed",
+                  "severity": "clean",
+                  "allowed": True,
+                  "action": "allow",
+                  "reason": "No changed source files to scan.",
+                  "scanned_files": [],
+                  "scanners_run": [],
+                  "findings": [],
+              }
+              Path("codeguard-ci-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+              sys.exit(0)
 
-          # ✅ Handle no valid code files
-          if [ -z "$CODE" ]; then
-            echo "No valid code files found"
-            echo "severity=low" >> $GITHUB_OUTPUT
-            echo "issues=0" >> $GITHUB_OUTPUT
-            echo "response=No code files to analyze" >> $GITHUB_OUTPUT
-            exit 0
-          fi
+          # Run CodeGuard deterministic scan (reuses shared policy & redacted findings)
+          scan_proc = subprocess.run(
+              ["codeguard", "scan", "--deterministic-only", "--json", "--files", *changed],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          Path("codeguard-ci-report.json").write_text(scan_proc.stdout or "{}", encoding="utf-8")
+          print(scan_proc.stderr, file=sys.stderr)
+          sys.exit(scan_proc.returncode)
+          PY
 
-          # ✅ Safe JSON creation
-          DATA=$(jq -n --arg code "$CODE" '{code: $code}')
-
-          echo "Sending payload..."
-          echo "$DATA"
-
-          RESPONSE=$(curl -s -X POST "https://codeguard-qid9.onrender.com/review" \
-            -H "Content-Type: application/json" \
-            -d "$DATA")
-
-          echo "Response: $RESPONSE"
-
-          # ✅ Validate JSON response
-          if ! echo "$RESPONSE" | jq . > /dev/null 2>&1; then
-            echo "❌ Invalid JSON response from API"
-            echo "$RESPONSE"
-            exit 1
-          fi
-
-          SEVERITY=$(echo $RESPONSE | jq -r '.severity')
-          ISSUES_COUNT=$(echo $RESPONSE | jq '.issues | length')
-
-          echo "severity=$SEVERITY" >> $GITHUB_OUTPUT
-          echo "issues=$ISSUES_COUNT" >> $GITHUB_OUTPUT
-          echo "response=$RESPONSE" >> $GITHUB_OUTPUT
-
-          # ✅ Safety check
-          if [ -z "$SEVERITY" ] || [ "$SEVERITY" = "null" ]; then
-            echo "❌ Invalid AI response"
-            exit 1
-          fi
-
-          # ✅ Decision logic
-          if [ "$SEVERITY" = "critical" ]; then
-            echo "❌ Critical issues found. Blocking merge."
-            exit 1
-          elif [ "$SEVERITY" = "high" ]; then
-            echo "⚠️ High severity issues found."
-          else
-            echo "✅ Code acceptable."
-          fi
-
-          if [ "$ISSUES_COUNT" -gt 5 ]; then
-            echo "❌ Too many issues. Failing pipeline."
-            exit 1
-          fi
-
-      - name: 💬 Comment on PR
-        if: github.event_name == 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build Markdown summary
+        if: always() && hashFiles('codeguard-ci-report.json') != ''
         run: |
-          COMMENT_BODY="### 🔍 CodeGuard Analysis\n\n"
-          COMMENT_BODY+="**Severity:** ${{ steps.ai_step.outputs.severity }}\n\n"
-          COMMENT_BODY+="**Issues Found:** ${{ steps.ai_step.outputs.issues }}\n\n"
-          COMMENT_BODY+="### Full Response:\n${{ steps.ai_step.outputs.response }}"
+          python - << 'PY'
+          import json
+          from pathlib import Path
 
-          curl -s -H "Authorization: token $GITHUB_TOKEN" \
-            -H "Content-Type: application/json" \
-            -X POST \
-            -d "{\"body\": \"$COMMENT_BODY\"}" \
-            https://api.github.com/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+          data = json.loads(Path("codeguard-ci-report.json").read_text(encoding="utf-8"))
+          sev = str(data.get("severity", "unknown")).upper()
+          status = str(data.get("status", "unknown")).upper()
+          findings = data.get("findings", [])
+          scanned = data.get("scanned_files", [])
+
+          lines = [
+              "### 🛡️ CodeGuard Security Gate",
+              "",
+              f"- **Status:** `{status}`",
+              f"- **Overall Severity:** `{sev}`",
+              f"- **Files Scanned:** `{len(scanned)}`",
+              f"- **Findings:** `{len(findings)}`",
+              f"- **Decision:** {data.get('reason', '')}",
+              "",
+          ]
+          if findings:
+              lines.append("| Severity | Location | Finding | CWE | Scanner |")
+              lines.append("| --- | --- | --- | --- | --- |")
+              for f in findings[:25]:
+                  loc = f"{f.get('file_path', '')}:{f.get('line_range', '')}".strip(":")
+                  lines.append(
+                      f"| `{str(f.get('severity', '')).upper()}` | `{loc}` | {f.get('title', '')} | `{f.get('cwe_id') or '-'}` | `{f.get('scanner_source', '')}` |"
+                  )
+          else:
+              lines.append("No security vulnerabilities detected in changed files.")
+
+          md = "\n".join(lines)
+          Path("codeguard-ci-summary.md").write_text(md, encoding="utf-8")
+          summary_file = Path(os.environ["GITHUB_STEP_SUMMARY"]) if "GITHUB_STEP_SUMMARY" in __import__("os").environ else None
+          if summary_file:
+              summary_file.write_text(md + "\n", encoding="utf-8")
+          PY
+
+      - name: Comment on Pull Request
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('codeguard-ci-summary.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const body = fs.readFileSync('codeguard-ci-summary.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });

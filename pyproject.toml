@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeguard-cli"
+version = "1.0.0"
+description = "CodeGuard AI-assisted code security, repository analysis, and Git commit gatekeeper CLI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+    "pydantic>=2.7.0",
+    "bandit>=1.7.9",
+]
+
+[project.scripts]
+codeguard = "codeguard_cli.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["codeguard_cli*"]

@@ -498,8 +498,70 @@
     .severity-CRITICAL { background: rgba(248,81,73,.12);  border: 1px solid rgba(248,81,73,.35);  color: var(--critical); }
     .severity-HIGH     { background: rgba(240,136,62,.12); border: 1px solid rgba(240,136,62,.35); color: var(--high); }
     .severity-MEDIUM   { background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.35); color: var(--medium); }
-    .severity-LOW      { background: rgba(63,185,80,.12);  border: 1px solid rgba(63,185,80,.35);  color: var(--low); }
+    .severity-LOW, .severity-CLEAN { background: rgba(63,185,80,.12);  border: 1px solid rgba(63,185,80,.35);  color: var(--low); }
     .severity-INFO     { background: rgba(88,166,255,.12); border: 1px solid rgba(88,166,255,.35); color: var(--info); }
+    .select-ctrl {
+      background: var(--card2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      outline: none;
+    }
+    .progress-box {
+      background: var(--card2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .progress-track {
+      height: 8px;
+      background: rgba(255,255,255,.06);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: linear-gradient(90deg, var(--accent), #58a6ff);
+      transition: width .3s ease;
+    }
+    .finding-card {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .finding-card:last-child { border-bottom: none; }
+    .finding-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .finding-tag {
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: rgba(255,255,255,.06);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .finding-evidence {
+      background: rgba(0,0,0,.35);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+      color: #c9d1d9;
+      overflow-x: auto;
+    }
+    .finding-remediation { color: var(--low); font-size: 11.5px; }
 
     /* ── Result sections (same structure as index.html) ─────────── */
     .result-section {
@@ -698,6 +760,14 @@
             <span class="meta-chip" id="chipRepo"></span>
           </div>
 
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <input id="branchInput" class="select-ctrl" type="text" placeholder="Branch (default)" style="flex:1;min-width:130px;" />
+            <select id="modeSelect" class="select-ctrl" title="Scan mode">
+              <option value="hybrid">Hybrid (SAST + AI)</option>
+              <option value="deterministic">Deterministic Only</option>
+            </select>
+          </div>
+
           <!-- Example repos the user can click to prefill -->
           <div class="url-example">
             <strong>Quick examples</strong>
@@ -730,6 +800,8 @@
             &nbsp;Repository Analysis
           </div>
           <div class="panel-actions">
+            <button class="icon-btn" id="exportJsonBtn" disabled title="Export JSON">⬇ JSON</button>
+            <button class="icon-btn" id="exportMdBtn" disabled title="Export Markdown">⬇ MD</button>
             <button class="icon-btn" id="copyBtn">⎘ Copy</button>
           </div>
         </div>
@@ -860,125 +932,147 @@
         </div>`;
     }
 
-    /* ── Severity helpers (identical to index.html) ────────────── */
+    const branchInput   = document.getElementById('branchInput');
+    const modeSelect    = document.getElementById('modeSelect');
+    const exportJsonBtn = document.getElementById('exportJsonBtn');
+    const exportMdBtn   = document.getElementById('exportMdBtn');
+    const API_BASE      = new URLSearchParams(location.search).get('api')
+      || (['localhost', '127.0.0.1'].includes(location.hostname)
+          ? 'http://127.0.0.1:8000'
+          : 'https://codeguard-qid9.onrender.com');
+    let lastReport = null;
+
+    /* ── Severity helpers ──────────────────────────────────────── */
     const SEVERITY_ICON = {
-      CRITICAL: '❌', HIGH: '🔴', MEDIUM: '🟠', LOW: '🟢', INFO: '🔵'
+      CRITICAL: '❌', HIGH: '🔴', MEDIUM: '🟠', LOW: '🟢', CLEAN: '✅', INFO: '🔵'
     };
 
     function severityClass(s = '') {
-      const map = { CRITICAL:'CRITICAL', HIGH:'HIGH', MEDIUM:'MEDIUM', LOW:'LOW', INFO:'INFO' };
-      return map[s.toUpperCase()] || 'INFO';
+      const map = { CRITICAL:'CRITICAL', HIGH:'HIGH', MEDIUM:'MEDIUM', LOW:'LOW', CLEAN:'CLEAN', INFO:'INFO' };
+      return map[String(s).toUpperCase()] || 'INFO';
     }
 
-    /* ── Response parser — handles structured & free-text replies ─ */
-    function parseResponse(raw) {
-      if (typeof raw === 'string') return parseText(raw);
+    function showProgress(pct, stage) {
+      outputPanel.innerHTML = `
+        <div class="progress-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Scanning repository…</span>
+            <span>${pct}%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" style="width:${pct}%"></div>
+          </div>
+          <div style="color:var(--muted);font-size:11px;">Stage: ${escHtml(stage)}</div>
+        </div>`;
+    }
 
-      // Already structured object
-      if (raw.severity || raw.issues || raw.security || raw.suggestions) {
-        return {
-          severity:    raw.severity   || 'INFO',
-          issues:      ensureArray(raw.issues),
-          security:    ensureArray(raw.security || raw.security_warnings),
-          suggestions: ensureArray(raw.suggestions),
-          summary:     raw.summary || raw.message || '',
-        };
+    function renderRepoReport(report) {
+      if (!report || report.status === 'failed') {
+        showError((report && report.error) || 'Repository scan failed.');
+        return;
       }
 
-      // Grab whatever text field exists and fall through to text parser
-      const text =
-        raw.review || raw.result || raw.output || raw.analysis ||
-        raw.message || JSON.stringify(raw, null, 2);
-      return parseText(text);
-    }
+      lastReport = report;
+      exportJsonBtn.disabled = false;
+      exportMdBtn.disabled = false;
 
-    function ensureArray(val) {
-      if (!val) return [];
-      if (Array.isArray(val)) return val;
-      if (typeof val === 'string')
-        return val.split('\n').map(s => s.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
-      return [String(val)];
-    }
-
-    /* Heuristic section-splitter for free-text responses */
-    function parseText(text) {
-      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-      let severity = 'INFO';
-      const issues = [], security = [], suggestions = [];
-      let current = null;
-      const SEV_RE = /severity[:\s]+([A-Z]+)/i;
-
-      lines.forEach(line => {
-        const sevMatch = line.match(SEV_RE);
-        if (sevMatch) { severity = sevMatch[1].toUpperCase(); return; }
-
-        if (/issues?:/i.test(line))               { current = 'issues';      return; }
-        if (/security/i.test(line))                { current = 'security';    return; }
-        if (/suggestion|recommend/i.test(line))    { current = 'suggestions'; return; }
-
-        const clean = line.replace(/^[-•*\d.]+\s*/, '');
-        if (!clean) return;
-
-        if      (current === 'issues')      issues.push(clean);
-        else if (current === 'security')    security.push(clean);
-        else if (current === 'suggestions') suggestions.push(clean);
-      });
-
-      return { severity, issues, security, suggestions, summary: '' };
-    }
-
-    /* ── Render structured result into output panel ─────────────── */
-    function renderResult(data) {
-      const sev  = severityClass(data.severity);
+      const sev = severityClass(report.severity);
       const icon = SEVERITY_ICON[sev] || '🔵';
+      const cov = report.coverage || {};
+      const shaShort = report.commit_sha ? report.commit_sha.slice(0, 7) : 'unknown';
+      const limits = Array.isArray(cov.limits_reached) && cov.limits_reached.length
+        ? `<li class="li-security">Partial coverage — limits reached: ${escHtml(cov.limits_reached.join(', '))}</li>`
+        : '';
+      const skipReasons = cov.skip_reasons && Object.keys(cov.skip_reasons).length
+        ? Object.entries(cov.skip_reasons).map(([k, v]) => `${k}: ${v}`).join(', ')
+        : 'none';
 
-      const issueItems      = renderList(data.issues,      'issue');
-      const securityItems   = renderList(data.security,    'security');
-      const suggestionItems = renderList(data.suggestions, 'suggestion');
+      const byFile = report.findings_by_file || {};
+      const fileEntries = Object.entries(byFile);
+
+      const findingsHtml = fileEntries.length
+        ? fileEntries.map(([filePath, items]) => `
+            <div class="result-section" style="margin-top:12px;">
+              <div class="result-section-header">
+                <span>📄</span> ${escHtml(filePath)} (${items.length})
+              </div>
+              <div>
+                ${items.map(f => {
+                  const fSev = severityClass(f.severity);
+                  const loc = f.line_range ? `Line ${escHtml(f.line_range)}` : 'File';
+                  const cwe = f.cwe_id ? `<span class="finding-tag">${escHtml(f.cwe_id)}</span>` : '';
+                  const ev = f.evidence ? `<pre class="finding-evidence">${escHtml(f.evidence)}</pre>` : '';
+                  return `
+                    <div class="finding-card">
+                      <div class="finding-top">
+                        <span class="severity-badge severity-${fSev}" style="padding:3px 8px;font-size:11px;">${fSev}</span>
+                        <strong>${escHtml(f.title)}</strong>
+                        <span class="finding-tag">${loc}</span>
+                        <span class="finding-tag">${escHtml(f.scanner_source || 'scanner')}</span>
+                        ${cwe}
+                      </div>
+                      <div>${escHtml(f.description)}</div>
+                      ${ev}
+                      <div class="finding-remediation">✦ Remediation: ${escHtml(f.remediation)}</div>
+                    </div>`;
+                }).join('')}
+              </div>
+            </div>`).join('')
+        : `<div class="result-section" style="margin-top:12px;">
+            <div class="result-section-header"><span>✅</span> Repository Scan Clean</div>
+            <ul class="result-list"><li class="li-suggestion">No vulnerabilities detected across ${cov.files_scanned ?? 0} scanned file(s).</li></ul>
+          </div>`;
 
       outputPanel.innerHTML = `
-        <div class="summary-row">
-          <span class="severity-badge severity-${sev}">
-            ${icon} Severity: ${sev}
-          </span>
-          ${data.issues.length || data.security.length
-            ? `<span class="score-pill">${data.issues.length + data.security.length} finding(s)</span>`
-            : ''}
+        <div class="summary-row" style="margin-bottom:12px;">
+          <span class="severity-badge severity-${sev}">${icon} Severity: ${sev}</span>
+          <span class="score-pill">Status: ${escHtml(report.status)}</span>
+          <span class="score-pill">${report.findings ? report.findings.length : 0} finding(s)</span>
+          <span class="score-pill">${report.duration_ms ?? 0} ms</span>
         </div>
 
-        ${data.issues.length ? `
         <div class="result-section">
-          <div class="result-section-header"><span>⚡</span> Issues &amp; Code Smells</div>
-          <ul class="result-list">${issueItems}</ul>
-        </div>` : ''}
-
-        ${data.security.length ? `
-        <div class="result-section">
-          <div class="result-section-header"><span>🔒</span> Security Warnings</div>
-          <ul class="result-list">${securityItems}</ul>
-        </div>` : ''}
-
-        ${data.suggestions.length ? `
-        <div class="result-section">
-          <div class="result-section-header"><span>💡</span> Suggestions</div>
-          <ul class="result-list">${suggestionItems}</ul>
-        </div>` : ''}
-
-        ${(!data.issues.length && !data.security.length && !data.suggestions.length) ? `
-        <div class="result-section">
-          <div class="result-section-header"><span>📋</span> Raw Analysis</div>
+          <div class="result-section-header"><span>📦</span> Repository &amp; Coverage</div>
           <ul class="result-list">
-            <li>${escHtml(data.summary || 'No structured output returned.')}</li>
+            <li>Repo: ${escHtml(report.repository)} | Branch: ${escHtml(report.branch || 'default')} | Commit: ${escHtml(shaShort)}</li>
+            <li>Discovered: ${cov.files_discovered ?? 0} | Deterministic Scanned: ${cov.deterministic_files_scanned ?? 0} | AI Reviewed: ${cov.ai_files_scanned ?? 0} | Skipped: ${cov.files_skipped ?? 0}</li>
+            <li>Skip reasons: ${escHtml(skipReasons)}</li>
+            <li>Scanners: ${escHtml((report.scanners_run || []).join(', '))}</li>
+            ${limits}
+            ${report.error ? `<li class="li-security">Warning: ${escHtml(report.error)}</li>` : ''}
           </ul>
-        </div>` : ''}
+        </div>
+        ${findingsHtml}
       `;
     }
 
-    function renderList(items, type) {
-      const cls = type === 'security' ? 'li-security'
-                : type === 'suggestion' ? 'li-suggestion' : '';
-      return items.map(item => `<li class="${cls}">${escHtml(item)}</li>`).join('');
+    function downloadFile(filename, content, mimeType) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
     }
+
+    exportJsonBtn.addEventListener('click', () => {
+      if (!lastReport) return;
+      downloadFile(
+        `codeguard-${lastReport.owner}-${lastReport.repo}.json`,
+        JSON.stringify(lastReport, null, 2),
+        'application/json'
+      );
+    });
+
+    exportMdBtn.addEventListener('click', () => {
+      if (!lastReport) return;
+      downloadFile(
+        `codeguard-${lastReport.owner}-${lastReport.repo}.md`,
+        lastReport.markdown_report || lastReport.summary || '',
+        'text/markdown'
+      );
+    });
 
     function escHtml(s) {
       return String(s)
@@ -998,7 +1092,6 @@
     analyzeBtn.addEventListener('click', async () => {
       const url = repoUrl.value.trim();
 
-      // Validate URL before hitting the API
       if (!url) {
         showToast('⚠ Please enter a GitHub repository URL');
         repoUrl.focus();
@@ -1011,26 +1104,46 @@
         return;
       }
 
-      // Enter loading state
+      lastReport = null;
+      exportJsonBtn.disabled = true;
+      exportMdBtn.disabled = true;
       analyzeBtn.disabled = true;
       analyzeBtn.classList.add('loading');
-      analyzeBtn.lastElementChild.textContent = 'Analyzing…';
-      showSkeleton();
+      analyzeBtn.lastElementChild.textContent = 'Scanning…';
+      showProgress(5, 'submitting_job');
 
       try {
-        const res = await fetch('https://codeguard-qid9.onrender.com/review-repo', {
+        const res = await fetch(`${API_BASE}/review-repo`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ repo_url: url }),
+          body: JSON.stringify({
+            repo_url: url,
+            branch: branchInput.value.trim() || null,
+            mode: modeSelect.value,
+          }),
         });
 
+        const created = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(`Server responded with ${res.status} ${res.statusText}`);
+          throw new Error(created.error || created.detail || `Server responded with ${res.status}`);
         }
 
-        const json = await res.json();
-        const data = parseResponse(json);
-        renderResult(data);
+        const pollUrl = `${API_BASE}${created.poll_url || `/review-repo/${created.job_id}`}`;
+        while (true) {
+          const pollRes = await fetch(pollUrl);
+          const report = await pollRes.json().catch(() => ({}));
+          if (!pollRes.ok) {
+            throw new Error(report.error || report.detail || `Polling failed (${pollRes.status})`);
+          }
+
+          if (report.progress_stage === 'completed' || report.progress_stage === 'failed' || report.status === 'failed') {
+            renderRepoReport(report);
+            break;
+          }
+
+          showProgress(report.progress_percent || 15, report.progress_stage || 'scanning');
+          await new Promise(r => setTimeout(r, 1200));
+        }
 
       } catch (err) {
         console.error('[CodeGuard]', err);
@@ -1040,7 +1153,6 @@
             : err.message
         );
       } finally {
-        // Exit loading state
         analyzeBtn.disabled = false;
         analyzeBtn.classList.remove('loading');
         analyzeBtn.lastElementChild.textContent = 'Analyze Repo';

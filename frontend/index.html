@@ -427,7 +427,7 @@
       border: 1px solid rgba(210,153,34,.35);
       color: var(--medium);
     }
-    .severity-LOW {
+    .severity-LOW, .severity-CLEAN {
       background: rgba(63,185,80,.12);
       border: 1px solid rgba(63,185,80,.35);
       color: var(--low);
@@ -437,6 +437,46 @@
       border: 1px solid rgba(88,166,255,.35);
       color: var(--info);
     }
+    .select-ctrl {
+      background: var(--card2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      outline: none;
+    }
+    .finding-card {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .finding-card:last-child { border-bottom: none; }
+    .finding-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .finding-tag {
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: rgba(255,255,255,.06);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .finding-evidence {
+      background: rgba(0,0,0,.35);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 11px;
+      color: #c9d1d9;
+      overflow-x: auto;
+    }
+    .finding-remediation { color: var(--low); font-size: 11.5px; }
 
     /* ── Result sections ────────────────────────────────────────── */
     .result-section {
@@ -620,6 +660,21 @@
             &nbsp;main.py
           </div>
           <div class="panel-actions">
+            <select class="select-ctrl" id="langSelect" title="Language">
+              <option value="auto">Auto-detect</option>
+              <option value="python">Python</option>
+              <option value="javascript">JavaScript</option>
+              <option value="typescript">TypeScript</option>
+              <option value="java">Java</option>
+              <option value="go">Go</option>
+              <option value="php">PHP</option>
+              <option value="cpp">C / C++</option>
+              <option value="sql">SQL</option>
+            </select>
+            <select class="select-ctrl" id="modeSelect" title="Scan mode">
+              <option value="hybrid">Hybrid (SAST + AI)</option>
+              <option value="deterministic">Deterministic Only</option>
+            </select>
             <button class="icon-btn" id="clearBtn" title="Clear input">✕ Clear</button>
           </div>
         </div>
@@ -808,136 +863,84 @@ def store_password(plain_text):
         </div>`;
     }
 
+    const langSelect  = document.getElementById('langSelect');
+    const modeSelect  = document.getElementById('modeSelect');
+    const API_BASE    = new URLSearchParams(location.search).get('api')
+      || (['localhost', '127.0.0.1'].includes(location.hostname)
+          ? 'http://127.0.0.1:8000'
+          : 'https://codeguard-qid9.onrender.com');
+
     /* ── Severity helpers ────────────────────────────────────── */
     const SEVERITY_ICON = {
-      CRITICAL: '❌', HIGH: '🔴', MEDIUM: '🟠', LOW: '🟢', INFO: '🔵'
+      CRITICAL: '❌', HIGH: '🔴', MEDIUM: '🟠', LOW: '🟢', CLEAN: '✅', INFO: '🔵'
     };
 
     function severityClass(s = '') {
-      const map = { CRITICAL:'CRITICAL', HIGH:'HIGH', MEDIUM:'MEDIUM', LOW:'LOW', INFO:'INFO' };
-      return map[s.toUpperCase()] || 'INFO';
+      const map = { CRITICAL:'CRITICAL', HIGH:'HIGH', MEDIUM:'MEDIUM', LOW:'LOW', CLEAN:'CLEAN', INFO:'INFO' };
+      return map[String(s).toUpperCase()] || 'INFO';
     }
 
-    /* ── Parse the API response into structured data ─────────── */
-    function parseResponse(raw) {
-      /*
-        The /review endpoint may return different shapes.
-        We try to handle: plain string, { review }, { result },
-        { severity, issues, security, suggestions }, etc.
-      */
-      if (typeof raw === 'string') return parseText(raw);
-
-      // If already structured
-      if (raw.severity || raw.issues || raw.security || raw.suggestions) {
-        return {
-          severity:    raw.severity   || 'INFO',
-          issues:      ensureArray(raw.issues),
-          security:    ensureArray(raw.security || raw.security_warnings),
-          suggestions: ensureArray(raw.suggestions),
-          summary:     raw.summary    || raw.message || '',
-        };
+    function renderStructuredReport(data) {
+      if (!data || data.status === 'failed') {
+        showError((data && (data.error || data.detail)) || 'Analysis failed.');
+        return;
       }
 
-      // Fallback: coerce whatever string-ish field exists
-      const text =
-        raw.review || raw.result || raw.output || raw.message ||
-        JSON.stringify(raw, null, 2);
-      return parseText(text);
-    }
+      const sev = severityClass(data.severity);
+      const icon = SEVERITY_ICON[sev] || '🔵';
+      const findings = Array.isArray(data.findings) ? data.findings : [];
+      const scanners = Array.isArray(data.scanners_run) ? data.scanners_run.join(', ') : 'unknown';
 
-    function ensureArray(val) {
-      if (!val) return [];
-      if (Array.isArray(val)) return val;
-      if (typeof val === 'string') return val.split('\n').map(s => s.replace(/^[-•*]\s*/, '').trim()).filter(Boolean);
-      return [String(val)];
-    }
-
-    /* Simple heuristic parser for free-text responses */
-    function parseText(text) {
-      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-      let severity = 'INFO';
-      const issues = [], security = [], suggestions = [];
-      let current = null;
-
-      const SEV_RE = /severity[:\s]+([A-Z]+)/i;
-
-      lines.forEach(line => {
-        const sevMatch = line.match(SEV_RE);
-        if (sevMatch) { severity = sevMatch[1].toUpperCase(); return; }
-
-        if (/issues?:/i.test(line))      { current = 'issues';      return; }
-        if (/security/i.test(line))       { current = 'security';    return; }
-        if (/suggestion|recommend/i.test(line)) { current = 'suggestions'; return; }
-
-        const clean = line.replace(/^[-•*\d.]+\s*/, '');
-        if (!clean) return;
-
-        if (current === 'issues')      issues.push(clean);
-        else if (current === 'security')    security.push(clean);
-        else if (current === 'suggestions') suggestions.push(clean);
-        // else ignore
-      });
-
-      return { severity, issues, security, suggestions, summary: '' };
-    }
-
-    /* ── Render the structured result ────────────────────────── */
-    function renderResult(data) {
-      const sev   = severityClass(data.severity);
-      const icon  = SEVERITY_ICON[sev] || '🔵';
-
-      const issueItems      = renderList(data.issues, 'issue');
-      const securityItems   = renderList(data.security, 'security');
-      const suggestionItems = renderList(data.suggestions, 'suggestion');
+      const findingsHtml = findings.length
+        ? `<div class="result-section">
+            <div class="result-section-header">
+              <span>🔍</span> Findings (${findings.length})
+            </div>
+            <div>
+              ${findings.map(f => {
+                const fSev = severityClass(f.severity);
+                const loc = f.line_range ? `Line ${escHtml(f.line_range)}` : 'General';
+                const cwe = f.cwe_id ? `<span class="finding-tag">${escHtml(f.cwe_id)}</span>` : '';
+                const ev = f.evidence ? `<pre class="finding-evidence">${escHtml(f.evidence)}</pre>` : '';
+                return `
+                  <div class="finding-card">
+                    <div class="finding-top">
+                      <span class="severity-badge severity-${fSev}" style="padding:3px 8px;font-size:11px;">${fSev}</span>
+                      <strong>${escHtml(f.title)}</strong>
+                      <span class="finding-tag">${loc}</span>
+                      <span class="finding-tag">${escHtml(f.scanner_source || 'scanner')}</span>
+                      ${cwe}
+                    </div>
+                    <div>${escHtml(f.description)}</div>
+                    ${ev}
+                    <div class="finding-remediation">✦ Remediation: ${escHtml(f.remediation)}</div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </div>`
+        : `<div class="result-section">
+            <div class="result-section-header"><span>✅</span> Security &amp; Quality Check</div>
+            <ul class="result-list"><li class="li-suggestion">${escHtml(data.summary || 'No vulnerabilities detected.')}</li></ul>
+          </div>`;
 
       outputPanel.innerHTML = `
-        <!-- Severity badge -->
-        <div class="summary-row">
-          <span class="severity-badge severity-${sev}">
-            ${icon} Severity: ${sev}
-          </span>
-          ${data.issues.length || data.security.length
-            ? `<span class="score-pill">${data.issues.length + data.security.length} finding(s)</span>`
-            : ''}
+        <div class="summary-row" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;">
+          <span class="severity-badge severity-${sev}">${icon} Severity: ${sev}</span>
+          <span class="score-pill">Status: ${escHtml(data.status || 'completed')}</span>
+          ${data.language ? `<span class="score-pill">${escHtml(data.language)}</span>` : ''}
+          <span class="score-pill">${findings.length} finding(s)</span>
+          <span class="score-pill">${data.duration_ms ?? 0} ms</span>
         </div>
-
-        ${data.issues.length ? `
-        <div class="result-section">
-          <div class="result-section-header">
-            <span>⚡</span> Issues &amp; Code Smells
-          </div>
-          <ul class="result-list">${issueItems}</ul>
-        </div>` : ''}
-
-        ${data.security.length ? `
-        <div class="result-section">
-          <div class="result-section-header">
-            <span>🔒</span> Security Warnings
-          </div>
-          <ul class="result-list">${securityItems}</ul>
-        </div>` : ''}
-
-        ${data.suggestions.length ? `
-        <div class="result-section">
-          <div class="result-section-header">
-            <span>💡</span> Suggestions
-          </div>
-          <ul class="result-list">${suggestionItems}</ul>
-        </div>` : ''}
-
-        ${(!data.issues.length && !data.security.length && !data.suggestions.length) ? `
-        <div class="result-section">
-          <div class="result-section-header"><span>📋</span> Raw Analysis</div>
+        <div class="result-section" style="margin-bottom:12px;">
+          <div class="result-section-header"><span>🧭</span> Summary &amp; Provenance</div>
           <ul class="result-list">
-            <li>${escHtml(data.summary || 'No structured output returned.')}</li>
+            <li>${escHtml(data.summary || '')}</li>
+            <li>Scanners: ${escHtml(scanners)} | AI Used: ${data.ai_used ? 'Yes' : 'No'} | Redactions: ${data.redactions_applied ?? 0}</li>
+            ${data.error ? `<li class="li-security">Partial warning: ${escHtml(data.error)}</li>` : ''}
           </ul>
-        </div>` : ''}
+        </div>
+        ${findingsHtml}
       `;
-    }
-
-    function renderList(items, type) {
-      const cls = type === 'security' ? 'li-security' : type === 'suggestion' ? 'li-suggestion' : '';
-      return items.map(item => `<li class="${cls}">${escHtml(item)}</li>`).join('');
     }
 
     function escHtml(s) {
@@ -964,26 +967,28 @@ def store_password(plain_text):
         return;
       }
 
-      // Enter loading state
       analyzeBtn.disabled = true;
       analyzeBtn.classList.add('loading');
       analyzeBtn.lastElementChild.textContent = 'Analyzing…';
       showSkeleton();
 
       try {
-        const res = await fetch('https://codeguard-qid9.onrender.com/review', {
+        const res = await fetch(`${API_BASE}/review`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code }),
+          body: JSON.stringify({
+            code: codeInput.value,
+            language: langSelect.value === 'auto' ? null : langSelect.value,
+            mode: modeSelect.value,
+          }),
         });
 
+        const payload = await res.json().catch(() => ({}));
         if (!res.ok) {
-          throw new Error(`Server responded with ${res.status} ${res.statusText}`);
+          throw new Error(payload.error || payload.detail || `Server responded with ${res.status} ${res.statusText}`);
         }
 
-        const json = await res.json();
-        const data = parseResponse(json);
-        renderResult(data);
+        renderStructuredReport(payload);
 
       } catch (err) {
         console.error('[CodeGuard]', err);
@@ -993,7 +998,6 @@ def store_password(plain_text):
             : err.message
         );
       } finally {
-        // Exit loading state
         analyzeBtn.disabled = false;
         analyzeBtn.classList.remove('loading');
         analyzeBtn.lastElementChild.textContent = 'Analyze Code';
