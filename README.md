@@ -7,8 +7,17 @@ CodeGuard is a hybrid security analysis platform combining **deterministic stati
 3. **Git Commit Gatekeeper & CI**: An installable Python CLI (`codeguard`) for `pre-commit` enforcement plus a hardened GitHub Actions workflow (`.github/workflows/ci.yml`).
 
 ### 🌐 Live Deployments
-- **Frontend (Vercel)**: https://code-guard-flame.vercel.app
+- **Frontend (Vercel)**: https://code-guard-flame.vercel.app (`index.html`, `repo.html`, `gatekeeper.html`)
 - **Backend API (Render)**: https://codeguard-qid9.onrender.com (`/health`, `/review`, `/review-repo`)
+
+### 📸 Screenshots
+| Code Analyzer | Repository Analyzer |
+| --- | --- |
+| ![Code Analyzer](docs/screenshots/code_analyzer.png) | ![Repository Analyzer](docs/screenshots/repo_analyzer.png) |
+
+| Git Gatekeeper — Install & Config | Git Gatekeeper — Simulated Terminal Demo |
+| --- | --- |
+| ![Git Gatekeeper Install](docs/screenshots/gatekeeper_install.png) | ![Git Gatekeeper Demo](docs/screenshots/gatekeeper_demo.png) |
 
 ---
 

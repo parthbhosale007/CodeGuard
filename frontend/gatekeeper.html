@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodeGuard — Git Commit Gatekeeper</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=Syne:wght@600;700;800&family=Inter:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg:        #080b10;
+      --card:      #0d1117;
+      --card2:     #111722;
+      --border:    rgba(255,255,255,0.07);
+      --border2:   rgba(255,255,255,0.13);
+      --text:      #e6edf3;
+      --muted:     #7d8590;
+      --muted2:    #484f58;
+      --accent:    #2f81f7;
+      --accent-glow: rgba(47,129,247,0.28);
+      --critical:  #f85149;
+      --high:      #f0883e;
+      --medium:    #d29922;
+      --low:       #3fb950;
+      --info:      #58a6ff;
+      --font-head: 'Syne', sans-serif;
+      --font-body: 'Inter', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --radius:    12px;
+      --radius-lg: 16px;
+      --transition: 0.2s cubic-bezier(.4,0,.2,1);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-body);
+      min-height: 100vh;
+      overflow-x: hidden;
+      background-image:
+        linear-gradient(rgba(255,255,255,.022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.022) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+
+    body::before {
+      content: '';
+      position: fixed;
+      top: -180px; left: 50%;
+      transform: translateX(-50%);
+      width: 780px; height: 420px;
+      background: radial-gradient(ellipse, rgba(47,129,247,.12) 0%, transparent 70%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .app {
+      position: relative;
+      z-index: 1;
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 0 24px 64px;
+    }
+
+    header { padding: 28px 0 0; margin-bottom: 32px; }
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand-icon {
+      width: 40px; height: 40px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #1f6feb, #0d419d);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px;
+      box-shadow: 0 0 20px rgba(47,129,247,.35), inset 0 1px 0 rgba(255,255,255,.2);
+    }
+    .brand-text h1 {
+      font-family: var(--font-head);
+      font-size: 22px;
+      font-weight: 800;
+      letter-spacing: -.4px;
+      color: var(--text);
+    }
+    .brand-text span {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 1px;
+      letter-spacing: .4px;
+    }
+    .header-badge {
+      display: flex; align-items: center; gap: 8px;
+      background: rgba(63,185,80,.08);
+      border: 1px solid rgba(63,185,80,.25);
+      border-radius: 20px;
+      padding: 6px 14px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--low);
+      letter-spacing: .3px;
+    }
+    .header-badge::before {
+      content: '';
+      width: 6px; height: 6px;
+      background: var(--low);
+      border-radius: 50%;
+      box-shadow: 0 0 6px var(--low);
+    }
+
+    nav {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+    }
+    .nav-tab {
+      position: relative;
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 18px 12px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--muted);
+      text-decoration: none;
+      border-radius: 8px 8px 0 0;
+      transition: color var(--transition), background var(--transition);
+      white-space: nowrap;
+    }
+    .nav-tab:hover { color: var(--text); background: rgba(255,255,255,.03); }
+    .nav-tab.active {
+      color: var(--text);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-bottom: 1px solid var(--card);
+      margin-bottom: -1px;
+    }
+    .nav-tab.active::after {
+      content: '';
+      position: absolute;
+      bottom: -1px; left: 0; right: 0;
+      height: 2px;
+      background: linear-gradient(90deg, var(--accent), #58a6ff);
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      align-items: start;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 900px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      margin-bottom: 20px;
+      min-width: 0;
+    }
+    .grid-2 .panel { margin-bottom: 0; }
+
+    .panel-header {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 10px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255,255,255,.02);
+    }
+    .panel-title {
+      display: flex; align-items: center; gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+    }
+    .panel-title .dot { width: 8px; height: 8px; border-radius: 50%; }
+    .dot-red { background: #ff5f57; }
+    .dot-yellow { background: #febc2e; }
+    .dot-green { background: #28c840; }
+
+    .panel-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+
+    .icon-btn {
+      background: transparent;
+      border: 1px solid var(--border2);
+      border-radius: 6px;
+      color: var(--muted);
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 5px 10px;
+      transition: all var(--transition);
+      display: inline-flex; align-items: center; gap: 5px;
+      text-decoration: none;
+    }
+    .icon-btn:hover { border-color: var(--accent); color: var(--text); background: rgba(47,129,247,.08); }
+    .icon-btn.active { border-color: var(--accent); color: var(--text); background: rgba(47,129,247,.16); }
+
+    .cmd-box {
+      background: #06090e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .cmd-box pre {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: #c9d1d9;
+      white-space: pre-wrap;
+      word-break: break-word;
+      flex: 1;
+    }
+
+    .pill-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .desc {
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--muted);
+    }
+    .desc strong { color: var(--text); }
+
+    .notice-box {
+      background: rgba(210,153,34,.08);
+      border: 1px solid rgba(210,153,34,.3);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--medium);
+    }
+    .info-box {
+      background: rgba(88,166,255,.08);
+      border: 1px solid rgba(88,166,255,.28);
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      color: var(--info);
+    }
+
+    .option-card {
+      border: 1px solid var(--border);
+      background: var(--card2);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      transition: border-color var(--transition);
+    }
+    .option-card.selected {
+      border-color: var(--accent);
+      background: rgba(47,129,247,.08);
+    }
+    .option-card input { margin-top: 3px; accent-color: var(--accent); }
+    .option-card strong { font-family: var(--font-mono); font-size: 12px; color: var(--text); }
+    .option-card p { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+
+    .policy-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    .policy-item {
+      background: var(--card2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .severity-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      width: fit-content;
+    }
+    .severity-CRITICAL { background: rgba(248,81,73,.12); border: 1px solid rgba(248,81,73,.35); color: var(--critical); }
+    .severity-HIGH     { background: rgba(240,136,62,.12); border: 1px solid rgba(240,136,62,.35); color: var(--high); }
+    .severity-MEDIUM   { background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.35); color: var(--medium); }
+    .severity-CLEAN    { background: rgba(63,185,80,.12); border: 1px solid rgba(63,185,80,.35); color: var(--low); }
+
+    .terminal-screen {
+      background: #05070b;
+      border: 1px solid var(--border2);
+      border-radius: 10px;
+      padding: 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: #d0d7de;
+      white-space: pre-wrap;
+      overflow-x: auto;
+      min-height: 240px;
+    }
+
+    .links-row { display: flex; flex-wrap: wrap; gap: 10px; }
+
+    #toast {
+      position: fixed;
+      bottom: 28px; right: 28px;
+      background: var(--card2);
+      border: 1px solid var(--border2);
+      border-radius: 8px;
+      padding: 10px 18px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--low);
+      box-shadow: 0 8px 24px rgba(0,0,0,.35);
+      transform: translateY(16px);
+      opacity: 0;
+      transition: all .3s ease;
+      pointer-events: none;
+      z-index: 999;
+    }
+    #toast.show { opacity: 1; transform: translateY(0); }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted2);
+      letter-spacing: .3px;
+    }
+    footer a { color: var(--muted); text-decoration: none; transition: color var(--transition); }
+    footer a:hover { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon">🛡️</div>
+          <div class="brand-text">
+            <h1>CodeGuard</h1>
+            <span>AI-powered CI/CD Code Review Tool</span>
+          </div>
+        </div>
+        <div class="header-badge">CLI v1.0.0 Ready</div>
+      </div>
+
+      <nav>
+        <a class="nav-tab" href="index.html"><span>⚡</span> Code Analyzer</a>
+        <a class="nav-tab" href="repo.html"><span>🐙</span> Repo Analyzer</a>
+        <a class="nav-tab active" href="gatekeeper.html"><span>🔒</span> Git Gatekeeper</a>
+      </nav>
+    </header>
+
+    <!-- Overview + Links -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-yellow"></span>
+          <span class="dot dot-green"></span>
+          &nbsp;Git Commit Gatekeeper Overview
+        </div>
+        <div class="links-row">
+          <a class="icon-btn" href="https://github.com/parthbhosale007/CodeGuard" target="_blank" rel="noopener noreferrer">🐙 GitHub Repo</a>
+          <a class="icon-btn" href="https://github.com/parthbhosale007/CodeGuard/releases/tag/v1.0.0" target="_blank" rel="noopener noreferrer">🏷️ Release v1.0.0</a>
+          <a class="icon-btn" href="https://github.com/parthbhosale007/CodeGuard#readme" target="_blank" rel="noopener noreferrer">📘 Documentation</a>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p class="desc">
+          The <strong>CodeGuard Git Gatekeeper</strong> is an installable Python CLI (<code>codeguard</code>) that integrates into your Git repository as a <code>pre-commit</code> hook.
+          On every <code>git commit</code>, it reads <strong>staged file contents directly from the Git index</strong> (ignoring unstaged working-tree edits), runs deterministic security checks (Bandit, multi-language pattern SAST, and secret detection) plus optional remote AI review, and blocks <strong>High</strong> or <strong>Critical</strong> vulnerabilities before they enter commit history.
+        </p>
+        <div class="info-box">
+          This web page helps you install and configure the local CLI. It never executes commands on your computer or reads your local repositories.
+        </div>
+      </div>
+    </div>
+
+    <!-- Installation & Configuration -->
+    <div class="grid-2">
+      <!-- Interactive Installation Guide -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span class="dot dot-red"></span>
+            <span class="dot dot-yellow"></span>
+            <span class="dot dot-green"></span>
+            &nbsp;Interactive CLI Installation
+          </div>
+          <div class="pill-tabs" id="osTabs">
+            <button class="icon-btn active" type="button" data-os="windows">Windows</button>
+            <button class="icon-btn" type="button" data-os="macos">macOS</button>
+            <button class="icon-btn" type="button" data-os="linux">Linux</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="desc" id="osPrereq">
+            <strong>Prerequisites:</strong> Python 3.10+ and Git installed on PATH. Installed directly from the published GitHub repository (not PyPI).
+          </p>
+          <div class="cmd-box">
+            <pre id="installCmd"></pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="installCmd">⎘ Copy</button>
+          </div>
+          <div class="cmd-box">
+            <pre id="verifyCmd">codeguard --version</pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="verifyCmd">⎘ Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Configuration Generator -->
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span class="dot dot-red"></span>
+            <span class="dot dot-yellow"></span>
+            <span class="dot dot-green"></span>
+            &nbsp;Configuration Generator
+          </div>
+        </div>
+        <div class="panel-body">
+          <label class="option-card selected" id="optDetCard">
+            <input type="radio" name="gkMode" value="deterministic" checked />
+            <div>
+              <strong>Local Deterministic-Only Mode (Default)</strong>
+              <p>Runs Bandit, pattern SAST, and secret detection locally. Zero source code leaves your machine.</p>
+            </div>
+          </label>
+          <label class="option-card" id="optAiCard">
+            <input type="radio" name="gkMode" value="hybrid" />
+            <div>
+              <strong>Hybrid Remote AI Mode</strong>
+              <p>Runs local deterministic checks AND sends redacted staged code to <code>https://codeguard-qid9.onrender.com/review</code> for AI review.</p>
+            </div>
+          </label>
+          <label class="option-card" style="padding:10px 14px;">
+            <input type="checkbox" id="chainCheckbox" />
+            <div>
+              <strong>Preserve existing pre-commit hook (<code>--chain</code>)</strong>
+              <p>Safely backs up and chains your existing <code>pre-commit</code> hook instead of reporting a conflict.</p>
+            </div>
+          </label>
+
+          <div class="notice-box" id="privacyNotice">
+            Privacy: Local deterministic mode is active. No source code is transmitted externally.
+          </div>
+
+          <div class="cmd-box">
+            <pre id="initCmd"></pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="initCmd">⎘ Copy</button>
+          </div>
+          <div class="cmd-box">
+            <pre id="configPreview"></pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="configPreview">⎘ Copy</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Git Workflow & Enforcement Policy -->
+    <div class="grid-2">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span class="dot dot-red"></span>
+            <span class="dot dot-yellow"></span>
+            <span class="dot dot-green"></span>
+            &nbsp;Daily Git Workflow
+          </div>
+        </div>
+        <div class="panel-body">
+          <p class="desc">Run these verified CLI commands inside your Git repository:</p>
+          <div class="cmd-box">
+            <pre id="wfInit"># Initialize in your repo (or add --chain for existing hooks)
+codeguard init</pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="wfInit">⎘ Copy</button>
+          </div>
+          <div class="cmd-box">
+            <pre id="wfScan"># Manually scan staged changes from the Git index
+codeguard scan --staged</pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="wfScan">⎘ Copy</button>
+          </div>
+          <div class="cmd-box">
+            <pre id="wfCommit"># Normal Git commit (automatically triggers pre-commit gate)
+git add app.py
+git commit -m "Update handler"</pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="wfCommit">⎘ Copy</button>
+          </div>
+          <div class="cmd-box">
+            <pre id="wfUninstall"># Remove CodeGuard hook &amp; restore any chained user hook
+codeguard uninstall</pre>
+            <button class="icon-btn copy-cmd-btn" type="button" data-target="wfUninstall">⎘ Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span class="dot dot-red"></span>
+            <span class="dot dot-yellow"></span>
+            <span class="dot dot-green"></span>
+            &nbsp;Enforcement Policy
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="policy-grid">
+            <div class="policy-item">
+              <span class="severity-badge severity-CRITICAL">CRITICAL / HIGH</span>
+              <strong>Commit Blocked (Exit 1)</strong>
+              <span style="color:var(--muted);">SQLi, command execution, hardcoded secrets, unsafe deserialization.</span>
+            </div>
+            <div class="policy-item">
+              <span class="severity-badge severity-MEDIUM">MEDIUM / LOW</span>
+              <strong>Allowed + Warning (Exit 0)</strong>
+              <span style="color:var(--muted);">Commit proceeds while printing findings and remediation in terminal.</span>
+            </div>
+            <div class="policy-item">
+              <span class="severity-badge severity-CLEAN">CLEAN</span>
+              <strong>Commit Allowed (Exit 0)</strong>
+              <span style="color:var(--muted);">No security or quality issues detected in staged files.</span>
+            </div>
+            <div class="policy-item">
+              <span class="severity-badge severity-HIGH">FAILED SCAN</span>
+              <strong>Commit Blocked (Exit 1)</strong>
+              <span style="color:var(--muted);">Fail-closed: unreachable or failing required remote AI check blocks commit.</span>
+            </div>
+          </div>
+          <div class="notice-box">
+            <strong>Security Boundary:</strong> Client-side Git hooks can be bypassed with <code>git commit --no-verify</code>. Pair the local CLI with GitHub Actions branch protection for team-wide enforcement.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Simulated Terminal Demonstration -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-yellow"></span>
+          <span class="dot dot-green"></span>
+          &nbsp;SIMULATED TERMINAL DEMO — Representative CLI Output
+        </div>
+        <div class="pill-tabs" id="demoTabs">
+          <button class="icon-btn active" type="button" data-scenario="clean">✅ Clean</button>
+          <button class="icon-btn" type="button" data-scenario="medium">🟠 Medium Warning</button>
+          <button class="icon-btn" type="button" data-scenario="high">🔴 High Blocked</button>
+          <button class="icon-btn" type="button" data-scenario="critical">❌ Critical Blocked</button>
+          <button class="icon-btn" type="button" data-scenario="failed">⚠ API Failure Blocked</button>
+        </div>
+      </div>
+      <div class="panel-body">
+        <p class="desc">
+          <strong>Simulated preview:</strong> Select a scenario below to inspect representative <code>codeguard</code> pre-commit terminal output and exit codes. This does not execute commands on your device.
+        </p>
+        <pre class="terminal-screen" id="terminalOutput"></pre>
+      </div>
+    </div>
+
+    <!-- GitHub Actions Integration -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-yellow"></span>
+          <span class="dot dot-green"></span>
+          &nbsp;GitHub Actions CI Integration &amp; Branch Protection
+        </div>
+      </div>
+      <div class="panel-body">
+        <p class="desc">
+          To enforce CodeGuard on pull requests and pushes to <code>main</code>, add <code>.github/workflows/ci.yml</code> and enable <strong>Require status checks to pass before merging</strong> (selecting <strong>CodeGuard Security Check</strong>) in GitHub repository <strong>Settings → Branches</strong>.
+        </p>
+        <div class="cmd-box">
+          <pre id="ciSnippet">name: CodeGuard Security Gate
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  codeguard-scan:
+    name: CodeGuard Security Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install git+https://github.com/parthbhosale007/CodeGuard.git
+      - run: codeguard scan --deterministic-only --json --files $(git diff --name-only origin/main...HEAD)</pre>
+          <button class="icon-btn copy-cmd-btn" type="button" data-target="ciSnippet">⎘ Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <footer>
+      CodeGuard v1.0.1 · <a href="index.html">Code Analyzer</a> · <a href="repo.html">Repo Analyzer</a> · <a href="gatekeeper.html">Git Gatekeeper</a> · <a href="https://github.com/parthbhosale007/CodeGuard" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/parthbhosale007/CodeGuard/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+    </footer>
+  </div>
+
+  <div id="toast">✓ Copied to clipboard</div>
+
+  <script>
+    const toast = document.getElementById('toast');
+    const installCmd = document.getElementById('installCmd');
+    const osPrereq = document.getElementById('osPrereq');
+    const initCmd = document.getElementById('initCmd');
+    const configPreview = document.getElementById('configPreview');
+    const privacyNotice = document.getElementById('privacyNotice');
+    const chainCheckbox = document.getElementById('chainCheckbox');
+    const optDetCard = document.getElementById('optDetCard');
+    const optAiCard = document.getElementById('optAiCard');
+    const terminalOutput = document.getElementById('terminalOutput');
+
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), 2200);
+    }
+
+    async function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('✓ Copied to clipboard');
+          return;
+        } catch {
+          // Fall through
+        }
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('✓ Copied to clipboard');
+      } catch {
+        showToast('⚠ Copy failed — select and copy manually');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+
+    document.querySelectorAll('.copy-cmd-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.dataset.target);
+        if (target) copyText(target.textContent);
+      });
+    });
+
+    const OS_INSTRUCTIONS = {
+      windows: {
+        prereq: 'Windows: Requires Python 3.10+ and Git for Windows. Installed directly from the published GitHub repository (not PyPI).',
+        cmd: 'python -m venv .venv\n.\\.venv\\Scripts\\activate\npip install git+https://github.com/parthbhosale007/CodeGuard.git',
+      },
+      macos: {
+        prereq: 'macOS: Requires Python 3.10+ (Homebrew or python.org) and Git. Installed directly from the published GitHub repository (not PyPI).',
+        cmd: 'python3 -m venv .venv\nsource .venv/bin/activate\npip install git+https://github.com/parthbhosale007/CodeGuard.git',
+      },
+      linux: {
+        prereq: 'Linux: Requires Python 3.10+ (with python3-venv) and Git. Installed directly from the published GitHub repository (not PyPI).',
+        cmd: 'python3 -m venv .venv\nsource .venv/bin/activate\npip install git+https://github.com/parthbhosale007/CodeGuard.git',
+      },
+    };
+
+    function setOs(osKey) {
+      const info = OS_INSTRUCTIONS[osKey] || OS_INSTRUCTIONS.windows;
+      osPrereq.textContent = info.prereq;
+      installCmd.textContent = info.cmd;
+      document.querySelectorAll('#osTabs .icon-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.os === osKey);
+      });
+    }
+
+    document.querySelectorAll('#osTabs .icon-btn').forEach(btn => {
+      btn.addEventListener('click', () => setOs(btn.dataset.os));
+    });
+    setOs('windows');
+
+    function updateConfigGenerator() {
+      const selected = document.querySelector('input[name="gkMode"]:checked').value;
+      const isHybrid = selected === 'hybrid';
+      const chainFlag = chainCheckbox.checked ? ' --chain' : '';
+
+      optDetCard.classList.toggle('selected', !isHybrid);
+      optAiCard.classList.toggle('selected', isHybrid);
+
+      if (isHybrid) {
+        initCmd.textContent = `codeguard init --enable-remote-ai --api-url https://codeguard-qid9.onrender.com${chainFlag}`;
+        privacyNotice.textContent = 'Privacy Notice: Remote AI mode sends redacted staged source code to https://codeguard-qid9.onrender.com/review. Staged .env and key files are blocked locally and never uploaded.';
+      } else {
+        initCmd.textContent = `codeguard init${chainFlag}`;
+        privacyNotice.textContent = 'Privacy: Local deterministic mode is active. No source code is transmitted externally.';
+      }
+
+      const cfgObj = {
+        version: '1.0',
+        mode: isHybrid ? 'hybrid' : 'deterministic',
+        remote_ai_enabled: isHybrid,
+        api_url: 'https://codeguard-qid9.onrender.com',
+        block_on: ['critical', 'high'],
+        warn_on: ['medium', 'low'],
+        fail_closed: true,
+      };
+      configPreview.textContent = JSON.stringify(cfgObj, null, 2);
+    }
+
+    document.querySelectorAll('input[name="gkMode"]').forEach(r => {
+      r.addEventListener('change', updateConfigGenerator);
+    });
+    chainCheckbox.addEventListener('change', updateConfigGenerator);
+    updateConfigGenerator();
+
+    const DEMO_SCENARIOS = {
+      clean: `$ git commit -m "Add parameterized user lookup"
+
+================================================================
+CodeGuard Security Gatekeeper  |  Status: COMPLETED  |  Severity: CLEAN
+================================================================
+Files scanned (1): app/users.py
+Scanners run: bandit, pattern_sast, secret_scanner
+
+No security vulnerabilities or quality issues detected.
+----------------------------------------------------------------
+[PASS] No blocking or warning findings detected.
+================================================================
+
+[main 3a1f9c2] Add parameterized user lookup (exit code 0)`,
+
+      medium: `$ git commit -m "Enable local debug flag"
+
+================================================================
+CodeGuard Security Gatekeeper  |  Status: COMPLETED  |  Severity: MEDIUM
+================================================================
+Files scanned (1): config.py
+Scanners run: bandit, pattern_sast, secret_scanner
+
+Findings (1):
+  1. [MEDIUM] Debug mode enabled (CWE-489)
+     Location: config.py:4  |  Scanner: pattern_sast
+     Fix: Control debug mode via environment variables and disable it in production.
+----------------------------------------------------------------
+[WARN] Allowed with warnings: severity 'medium' findings detected. Commit proceeding with warnings.
+================================================================
+
+[main 7b6412c] Enable local debug flag (exit code 0)`,
+
+      high: `$ git commit -m "Add user search query"
+
+================================================================
+CodeGuard Security Gatekeeper  |  Status: COMPLETED  |  Severity: HIGH
+================================================================
+Files scanned (1): db.py
+Scanners run: bandit, pattern_sast, secret_scanner
+
+Findings (1):
+  1. [HIGH] Potential SQL injection via dynamic query construction (CWE-89)
+     Location: db.py:7  |  Scanner: pattern_sast+bandit
+     Fix: Use parameterized queries / prepared statements (e.g., cursor.execute('SELECT ... WHERE id = ?', (val,))).
+----------------------------------------------------------------
+[BLOCKED] Blocked by policy: severity 'high' meets/exceeds block threshold.
+================================================================
+
+Commit aborted (exit code 1)`,
+
+      critical: `$ git commit -m "Add AWS client config"
+
+================================================================
+CodeGuard Security Gatekeeper  |  Status: COMPLETED  |  Severity: CRITICAL
+================================================================
+Files scanned (1): aws_cfg.py
+Scanners run: bandit, pattern_sast, secret_scanner
+
+Findings (1):
+  1. [CRITICAL] Hardcoded AWS Access Key ID (CWE-798)
+     Location: aws_cfg.py:1  |  Scanner: secret_scanner
+     Fix: Revoke the exposed AWS key immediately and use IAM roles or environment variables.
+----------------------------------------------------------------
+[BLOCKED] Blocked by policy: severity 'critical' meets/exceeds block threshold.
+================================================================
+
+Commit aborted (exit code 1)`,
+
+      failed: `$ git commit -m "Update auth handler"
+
+================================================================
+CodeGuard Security Gatekeeper  |  Status: FAILED  |  Severity: CLEAN
+================================================================
+Files scanned (1): auth.py
+Scanners run: bandit, pattern_sast, secret_scanner
+
+[ERROR] Remote CodeGuard API request failed: Connection timed out
+----------------------------------------------------------------
+[BLOCKED] Required CodeGuard analysis failed (fail-closed policy).
+================================================================
+
+Commit aborted (exit code 1)`,
+    };
+
+    function setScenario(key) {
+      terminalOutput.textContent = DEMO_SCENARIOS[key] || DEMO_SCENARIOS.clean;
+      document.querySelectorAll('#demoTabs .icon-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.scenario === key);
+      });
+    }
+
+    document.querySelectorAll('#demoTabs .icon-btn').forEach(btn => {
+      btn.addEventListener('click', () => setScenario(btn.dataset.scenario));
+    });
+    setScenario('clean');
+  </script>
+</body>
+</html>

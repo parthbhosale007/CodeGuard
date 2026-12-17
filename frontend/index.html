@@ -39,7 +39,7 @@
       --transition:  0.22s cubic-bezier(.4,0,.2,1);
     }
 
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
 
     body {
       background: var(--bg);
@@ -207,6 +207,7 @@
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
       overflow: hidden;
+      min-width: 0;
     }
 
     .panel-header {
@@ -248,6 +249,15 @@
       padding: 5px 10px;
       transition: all var(--transition);
       display: flex; align-items: center; gap: 5px;
+    }
+    .icon-btn:disabled { opacity: .4; cursor: not-allowed; pointer-events: none; }
+    .panel-actions { flex-wrap: wrap; }
+    @media (max-width: 640px) {
+      .panel-header { flex-wrap: wrap; gap: 10px; }
+      .analyze-wrap { flex-wrap: wrap; gap: 10px; }
+      nav { flex-wrap: wrap; }
+      .app { padding: 0 14px 48px; }
+    }
       letter-spacing: .3px;
     }
 
@@ -475,6 +485,8 @@
       font-size: 11px;
       color: #c9d1d9;
       overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
     .finding-remediation { color: var(--low); font-size: 11.5px; }
 
@@ -644,6 +656,7 @@
       <nav>
         <a class="nav-tab active" href="index.html"><span>⚡</span> Code Analyzer</a>
         <a class="nav-tab" href="repo.html"><span>🐙</span> Repo Analyzer</a>
+        <a class="nav-tab" href="gatekeeper.html"><span>🔒</span> Git Gatekeeper</a>
       </nav>
     </header>
 
@@ -660,6 +673,13 @@
             &nbsp;main.py
           </div>
           <div class="panel-actions">
+            <select class="select-ctrl" id="exampleSelect" title="Load example">
+              <option value="">Examples…</option>
+              <option value="python_vuln">Python Vulns</option>
+              <option value="python_safe">Safe Python</option>
+              <option value="js_vuln">JS Command / XSS</option>
+              <option value="secrets">Hardcoded Secrets</option>
+            </select>
             <select class="select-ctrl" id="langSelect" title="Language">
               <option value="auto">Auto-detect</option>
               <option value="python">Python</option>
@@ -675,7 +695,8 @@
               <option value="hybrid">Hybrid (SAST + AI)</option>
               <option value="deterministic">Deterministic Only</option>
             </select>
-            <button class="icon-btn" id="clearBtn" title="Clear input">✕ Clear</button>
+            <button class="icon-btn" id="pasteBtn" type="button" title="Paste from clipboard">⎘ Paste</button>
+            <button class="icon-btn" id="clearBtn" type="button" title="Clear input">✕ Clear</button>
           </div>
         </div>
 
@@ -698,10 +719,10 @@
         <!-- Action row -->
         <div class="analyze-wrap">
           <span class="char-count" id="charCount">0 chars</span>
-          <button id="analyzeBtn">
+          <button id="analyzeBtn" type="button">
             <span class="btn-icon">⚡</span>
             <div class="spinner"></div>
-            Analyze Code
+            <span class="btn-label">Analyze Code</span>
           </button>
         </div>
       </div>
@@ -716,7 +737,7 @@
             &nbsp;Analysis Report
           </div>
           <div class="panel-actions">
-            <button class="icon-btn" id="copyBtn" title="Copy output">⎘ Copy</button>
+            <button class="icon-btn" id="copyBtn" type="button" disabled title="Copy output">⎘ Copy</button>
           </div>
         </div>
 
@@ -734,7 +755,7 @@
     </div><!-- /workspace -->
 
     <footer>
-      Built with ♥ · Powered by <a href="#">CodeGuard AI</a> · v1.0.0
+      CodeGuard v1.0.1 · <a href="index.html">Code Analyzer</a> · <a href="repo.html">Repo Analyzer</a> · <a href="gatekeeper.html">Git Gatekeeper</a> · <a href="https://github.com/parthbhosale007/CodeGuard" target="_blank" rel="noopener noreferrer">GitHub</a> · <a href="https://github.com/parthbhosale007/CodeGuard/releases" target="_blank" rel="noopener noreferrer">Releases</a>
     </footer>
   </div>
 
@@ -746,18 +767,32 @@
   ============================================================ -->
   <script>
     /* ── DOM refs ────────────────────────────────────────────── */
-    const codeInput   = document.getElementById('codeInput');
-    const analyzeBtn  = document.getElementById('analyzeBtn');
-    const clearBtn    = document.getElementById('clearBtn');
-    const copyBtn     = document.getElementById('copyBtn');
-    const outputPanel = document.getElementById('outputPanel');
-    const emptyState  = document.getElementById('emptyState');
-    const lineNumbers = document.getElementById('lineNumbers');
-    const charCount   = document.getElementById('charCount');
-    const toast       = document.getElementById('toast');
+    const codeInput     = document.getElementById('codeInput');
+    const analyzeBtn    = document.getElementById('analyzeBtn');
+    const analyzeLabel  = analyzeBtn.querySelector('.btn-label');
+    const clearBtn      = document.getElementById('clearBtn');
+    const pasteBtn      = document.getElementById('pasteBtn');
+    const copyBtn       = document.getElementById('copyBtn');
+    const exampleSelect = document.getElementById('exampleSelect');
+    const langSelect    = document.getElementById('langSelect');
+    const modeSelect    = document.getElementById('modeSelect');
+    const outputPanel   = document.getElementById('outputPanel');
+    const lineNumbers   = document.getElementById('lineNumbers');
+    const charCount     = document.getElementById('charCount');
+    const toast         = document.getElementById('toast');
 
-    /* ── Prefill example code ────────────────────────────────── */
-    const EXAMPLE_CODE = `import sqlite3
+    const API_BASE = new URLSearchParams(location.search).get('api')
+      || (['localhost', '127.0.0.1'].includes(location.hostname)
+          ? 'http://127.0.0.1:8000'
+          : 'https://codeguard-qid9.onrender.com');
+
+    let activeController = null;
+    let isAnalyzing = false;
+
+    const EXAMPLES = {
+      python_vuln: {
+        lang: 'python',
+        code: `import sqlite3
 import hashlib
 
 DB_PASSWORD = "admin123"   # ← hardcoded secret
@@ -775,18 +810,81 @@ def store_password(plain_text):
     conn = sqlite3.connect("users.db")
     cursor = conn.cursor()
     cursor.execute("INSERT INTO users (pw) VALUES (?)", (plain_text,))
-    conn.commit()`;
+    conn.commit()`,
+      },
+      python_safe: {
+        lang: 'python',
+        code: `import sqlite3
 
-    codeInput.value = EXAMPLE_CODE;
+def get_user(conn: sqlite3.Connection, username: str):
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, username FROM users WHERE username = ?", (username,))
+    return cursor.fetchone()`,
+      },
+      js_vuln: {
+        lang: 'javascript',
+        code: `const cp = require("child_process");
+
+function listDir(userInput) {
+  cp.exec("ls " + userInput);
+}
+
+function renderBanner(msg) {
+  document.getElementById("banner").innerHTML = msg;
+}`,
+      },
+      secrets: {
+        lang: 'python',
+        code: `AWS_ACCESS_KEY = "AKIA1234567890ABCDEF"
+GROQ_API_KEY = "gsk_exampleSyntheticKey1234567890abcdef"`,
+      },
+    };
+
+    codeInput.value = EXAMPLES.python_vuln.code;
     updateLineNumbers();
     updateCharCount();
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    async function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('✓ Copied to clipboard');
+          return;
+        } catch {
+          // Fall through to execCommand fallback
+        }
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('✓ Copied to clipboard');
+      } catch {
+        showToast('⚠ Copy failed — select and copy manually');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
 
     /* ── Line numbers ────────────────────────────────────────── */
     function updateLineNumbers() {
       const lines = codeInput.value.split('\n').length;
-      lineNumbers.innerHTML = Array.from({ length: lines }, (_, i) =>
-        `<span>${i + 1}</span>`
-      ).join('');
+      const frag = document.createDocumentFragment();
+      for (let i = 1; i <= lines; i++) {
+        frag.appendChild(el('span', '', String(i)));
+      }
+      lineNumbers.replaceChildren(frag);
     }
 
     function updateCharCount() {
@@ -799,7 +897,6 @@ def store_password(plain_text):
     });
 
     codeInput.addEventListener('keydown', e => {
-      // Tab key → insert 2 spaces
       if (e.key === 'Tab') {
         e.preventDefault();
         const { selectionStart, selectionEnd } = codeInput;
@@ -808,16 +905,51 @@ def store_password(plain_text):
           codeInput.value.substring(selectionEnd);
         codeInput.selectionStart = codeInput.selectionEnd = selectionStart + 2;
         updateLineNumbers();
+        updateCharCount();
       }
     });
 
-    /* ── Sync textarea scroll → line numbers ─────────────────── */
     codeInput.addEventListener('scroll', () => {
       lineNumbers.scrollTop = codeInput.scrollTop;
     });
 
+    exampleSelect.addEventListener('change', () => {
+      const key = exampleSelect.value;
+      if (!key || !EXAMPLES[key]) return;
+      codeInput.value = EXAMPLES[key].code;
+      langSelect.value = EXAMPLES[key].lang;
+      updateLineNumbers();
+      updateCharCount();
+      resetOutput();
+      exampleSelect.value = '';
+    });
+
+    pasteBtn.addEventListener('click', async () => {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        showToast('⚠ Clipboard read unavailable — paste with Ctrl+V');
+        codeInput.focus();
+        return;
+      }
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          codeInput.value = text;
+          updateLineNumbers();
+          updateCharCount();
+          showToast('✓ Pasted from clipboard');
+        }
+      } catch {
+        showToast('⚠ Clipboard access denied — paste with Ctrl+V');
+        codeInput.focus();
+      }
+    });
+
     /* ── Clear button ────────────────────────────────────────── */
     clearBtn.addEventListener('click', () => {
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
       codeInput.value = '';
       updateLineNumbers();
       updateCharCount();
@@ -829,7 +961,7 @@ def store_password(plain_text):
     copyBtn.addEventListener('click', () => {
       const text = outputPanel.innerText.trim();
       if (!text || outputPanel.querySelector('.empty-state')) return;
-      navigator.clipboard.writeText(text).then(() => showToast('✓ Copied to clipboard'));
+      copyText(text);
     });
 
     /* ── Toast helper ────────────────────────────────────────── */
@@ -841,6 +973,7 @@ def store_password(plain_text):
 
     /* ── Reset output to empty state ─────────────────────────── */
     function resetOutput() {
+      copyBtn.disabled = true;
       outputPanel.innerHTML = `
         <div class="empty-state" id="emptyState">
           <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3">
@@ -852,6 +985,7 @@ def store_password(plain_text):
 
     /* ── Loading skeleton ────────────────────────────────────── */
     function showSkeleton() {
+      copyBtn.disabled = true;
       outputPanel.innerHTML = `
         <div class="skeleton-wrap">
           <div class="skeleton" style="height:36px;width:55%"></div>
@@ -862,13 +996,6 @@ def store_password(plain_text):
           <div class="skeleton" style="height:18px;width:68%"></div>
         </div>`;
     }
-
-    const langSelect  = document.getElementById('langSelect');
-    const modeSelect  = document.getElementById('modeSelect');
-    const API_BASE    = new URLSearchParams(location.search).get('api')
-      || (['localhost', '127.0.0.1'].includes(location.hostname)
-          ? 'http://127.0.0.1:8000'
-          : 'https://codeguard-qid9.onrender.com');
 
     /* ── Severity helpers ────────────────────────────────────── */
     const SEVERITY_ICON = {
@@ -889,77 +1016,88 @@ def store_password(plain_text):
       const sev = severityClass(data.severity);
       const icon = SEVERITY_ICON[sev] || '🔵';
       const findings = Array.isArray(data.findings) ? data.findings : [];
-      const scanners = Array.isArray(data.scanners_run) ? data.scanners_run.join(', ') : 'unknown';
+      const scanners = Array.isArray(data.scanners_run) && data.scanners_run.length
+        ? data.scanners_run.join(', ')
+        : 'unknown';
 
-      const findingsHtml = findings.length
-        ? `<div class="result-section">
-            <div class="result-section-header">
-              <span>🔍</span> Findings (${findings.length})
-            </div>
-            <div>
-              ${findings.map(f => {
-                const fSev = severityClass(f.severity);
-                const loc = f.line_range ? `Line ${escHtml(f.line_range)}` : 'General';
-                const cwe = f.cwe_id ? `<span class="finding-tag">${escHtml(f.cwe_id)}</span>` : '';
-                const ev = f.evidence ? `<pre class="finding-evidence">${escHtml(f.evidence)}</pre>` : '';
-                return `
-                  <div class="finding-card">
-                    <div class="finding-top">
-                      <span class="severity-badge severity-${fSev}" style="padding:3px 8px;font-size:11px;">${fSev}</span>
-                      <strong>${escHtml(f.title)}</strong>
-                      <span class="finding-tag">${loc}</span>
-                      <span class="finding-tag">${escHtml(f.scanner_source || 'scanner')}</span>
-                      ${cwe}
-                    </div>
-                    <div>${escHtml(f.description)}</div>
-                    ${ev}
-                    <div class="finding-remediation">✦ Remediation: ${escHtml(f.remediation)}</div>
-                  </div>`;
-              }).join('')}
-            </div>
-          </div>`
-        : `<div class="result-section">
-            <div class="result-section-header"><span>✅</span> Security &amp; Quality Check</div>
-            <ul class="result-list"><li class="li-suggestion">${escHtml(data.summary || 'No vulnerabilities detected.')}</li></ul>
-          </div>`;
+      const frag = document.createDocumentFragment();
 
-      outputPanel.innerHTML = `
-        <div class="summary-row" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;">
-          <span class="severity-badge severity-${sev}">${icon} Severity: ${sev}</span>
-          <span class="score-pill">Status: ${escHtml(data.status || 'completed')}</span>
-          ${data.language ? `<span class="score-pill">${escHtml(data.language)}</span>` : ''}
-          <span class="score-pill">${findings.length} finding(s)</span>
-          <span class="score-pill">${data.duration_ms ?? 0} ms</span>
-        </div>
-        <div class="result-section" style="margin-bottom:12px;">
-          <div class="result-section-header"><span>🧭</span> Summary &amp; Provenance</div>
-          <ul class="result-list">
-            <li>${escHtml(data.summary || '')}</li>
-            <li>Scanners: ${escHtml(scanners)} | AI Used: ${data.ai_used ? 'Yes' : 'No'} | Redactions: ${data.redactions_applied ?? 0}</li>
-            ${data.error ? `<li class="li-security">Partial warning: ${escHtml(data.error)}</li>` : ''}
-          </ul>
-        </div>
-        ${findingsHtml}
-      `;
-    }
+      // Summary row
+      const summaryRow = el('div', 'summary-row');
+      summaryRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;';
+      summaryRow.appendChild(el('span', `severity-badge severity-${sev}`, `${icon} Severity: ${sev}`));
+      summaryRow.appendChild(el('span', 'score-pill', `Status: ${data.status || 'completed'}`));
+      if (data.language) summaryRow.appendChild(el('span', 'score-pill', data.language));
+      summaryRow.appendChild(el('span', 'score-pill', `${findings.length} finding(s)`));
+      summaryRow.appendChild(el('span', 'score-pill', `${data.duration_ms ?? 0} ms`));
+      frag.appendChild(summaryRow);
 
-    function escHtml(s) {
-      return String(s)
-        .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-        .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      // Summary & provenance section
+      const provSec = el('div', 'result-section');
+      provSec.style.marginBottom = '12px';
+      const provHdr = el('div', 'result-section-header', '🧭 Summary & Provenance');
+      const provList = el('ul', 'result-list');
+      provList.appendChild(el('li', '', data.summary || 'Analysis completed.'));
+      provList.appendChild(
+        el('li', '', `Scanners: ${scanners} | AI Used: ${data.ai_used ? 'Yes' : 'No'} | Redactions: ${data.redactions_applied ?? 0}`)
+      );
+      if (data.error) {
+        provList.appendChild(el('li', 'li-security', `Partial warning: ${data.error}`));
+      }
+      provSec.append(provHdr, provList);
+      frag.appendChild(provSec);
+
+      // Findings section
+      const findSec = el('div', 'result-section');
+      if (findings.length) {
+        findSec.appendChild(el('div', 'result-section-header', `🔍 Findings (${findings.length})`));
+        const listWrap = el('div');
+        findings.forEach(f => {
+          const fSev = severityClass(f.severity);
+          const card = el('div', 'finding-card');
+          const top = el('div', 'finding-top');
+
+          const badge = el('span', `severity-badge severity-${fSev}`, fSev);
+          badge.style.cssText = 'padding:3px 8px;font-size:11px;';
+          top.appendChild(badge);
+          top.appendChild(el('strong', '', f.title || 'Finding'));
+          top.appendChild(el('span', 'finding-tag', f.line_range ? `Line ${f.line_range}` : 'General'));
+          top.appendChild(el('span', 'finding-tag', f.scanner_source || 'scanner'));
+          if (f.cwe_id) top.appendChild(el('span', 'finding-tag', f.cwe_id));
+          card.appendChild(top);
+
+          card.appendChild(el('div', '', f.description || ''));
+          if (f.evidence) {
+            card.appendChild(el('pre', 'finding-evidence', f.evidence));
+          }
+          card.appendChild(el('div', 'finding-remediation', `✦ Remediation: ${f.remediation || 'Apply secure coding practices.'}`));
+          listWrap.appendChild(card);
+        });
+        findSec.appendChild(listWrap);
+      } else {
+        findSec.appendChild(el('div', 'result-section-header', '✅ Security & Quality Check'));
+        const ul = el('ul', 'result-list');
+        ul.appendChild(el('li', 'li-suggestion', data.summary || 'No vulnerabilities detected.'));
+        findSec.appendChild(ul);
+      }
+      frag.appendChild(findSec);
+
+      outputPanel.replaceChildren(frag);
+      copyBtn.disabled = false;
     }
 
     /* ── Error display ────────────────────────────────────────── */
     function showError(msg) {
-      outputPanel.innerHTML = `
-        <div class="error-box">
-          <span>⚠</span>
-          <span>${escHtml(msg)}</span>
-        </div>`;
+      const box = el('div', 'error-box');
+      box.appendChild(el('span', '', '⚠'));
+      box.appendChild(el('span', '', msg));
+      outputPanel.replaceChildren(box);
+      copyBtn.disabled = false;
     }
 
     /* ── Main: Analyze button click ──────────────────────────── */
     analyzeBtn.addEventListener('click', async () => {
+      if (isAnalyzing) return;
       const code = codeInput.value.trim();
       if (!code) {
         showToast('⚠ Please paste some code first');
@@ -967,15 +1105,18 @@ def store_password(plain_text):
         return;
       }
 
+      isAnalyzing = true;
+      activeController = new AbortController();
       analyzeBtn.disabled = true;
       analyzeBtn.classList.add('loading');
-      analyzeBtn.lastElementChild.textContent = 'Analyzing…';
+      analyzeLabel.textContent = 'Analyzing…';
       showSkeleton();
 
       try {
         const res = await fetch(`${API_BASE}/review`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: activeController.signal,
           body: JSON.stringify({
             code: codeInput.value,
             language: langSelect.value === 'auto' ? null : langSelect.value,
@@ -991,6 +1132,7 @@ def store_password(plain_text):
         renderStructuredReport(payload);
 
       } catch (err) {
+        if (err.name === 'AbortError') return;
         console.error('[CodeGuard]', err);
         showError(
           err.message.includes('Failed to fetch')
@@ -998,9 +1140,11 @@ def store_password(plain_text):
             : err.message
         );
       } finally {
+        isAnalyzing = false;
+        activeController = null;
         analyzeBtn.disabled = false;
         analyzeBtn.classList.remove('loading');
-        analyzeBtn.lastElementChild.textContent = 'Analyze Code';
+        analyzeLabel.textContent = 'Analyze Code';
       }
     });
 
