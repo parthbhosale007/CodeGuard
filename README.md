@@ -6,6 +6,10 @@ CodeGuard is a hybrid security analysis platform combining **deterministic stati
 2. **Repository Analyzer**: Safe archive-based scanner for public GitHub repositories with branch/commit SHA resolution, background progress polling, coverage reporting, and JSON/Markdown export.
 3. **Git Commit Gatekeeper & CI**: An installable Python CLI (`codeguard`) for `pre-commit` enforcement plus a hardened GitHub Actions workflow (`.github/workflows/ci.yml`).
 
+### 🌐 Live Deployments
+- **Frontend (Vercel)**: https://code-guard-flame.vercel.app
+- **Backend API (Render)**: https://codeguard-qid9.onrender.com (`/health`, `/review`, `/review-repo`)
+
 ---
 
 ## 🏗️ Architecture
@@ -164,6 +168,18 @@ Executed against the controlled security evaluation dataset and a live disposabl
   - Findings beyond the legacy 2,000-char boundary detected + partial coverage limits enforced (`13.80s` across 6 files)
 - **Live Git E2E Gatekeeper** (`tests/test_git_e2e.py`, `49.75s` across 9 end-to-end Git operations):
   - Conflict detection without `--chain`, safe hook chaining with `--chain`, clean commit pass + user hook execution, medium-severity commit allowed with warning, high-severity SQLi blocked, critical-severity AWS key blocked, unstaged changes excluded from staged index review, fail-closed block on unreachable remote API, and clean `uninstall` restoring original user hook.
+
+### Live Production Acceptance (`https://codeguard-qid9.onrender.com`)
+- **Code Analyzer (`POST /review`)**:
+  - Deterministic Only (`safe_python`, `sqli_python`, `creds_python`, `cmd_python`, `js_vuln`): **673 ms – 1,890 ms** (`HTTP 200`, `completed`, 2/2 secret redactions).
+  - Hybrid (`SAST + AI`): **2,179 ms – 4,456 ms** (`HTTP 200`, `completed`, `ai=True`), including prompt-injection resistance (`prompt_inj` → `high` in `2,881 ms`).
+- **Repository Analyzer (`POST /review-repo`)**:
+  - Invalid URL (`gitlab.com`) rejected with `HTTP 400`.
+  - Public GitHub repo (`parthbhosale007/CodeGuard` @ `main` `e2a7f5b`): **87.44 s** end-to-end (`20` discovered, `16` deterministic-scanned, `4` AI-reviewed, `4` skipped `unsupported_extension`, honest `partial` status due to `max_ai_files`), plus `HTTP 200` Markdown (`39,935` bytes) and JSON (`167,790` bytes) exports.
+- **Fresh-Venv Git Gatekeeper (`codeguard 1.0.0`)**:
+  - Local deterministic mode: `4.21 s – 6.31 s` per commit (`clean` allowed, `medium` warned, `high`/`critical` blocked, original hook restored on `uninstall`).
+  - Explicitly authorized remote-AI mode: `6.91 s – 9.02 s` per commit (`clean` allowed, `high` SQLi blocked).
+- **GitHub Actions CI**: Verified passing `CodeGuard Security Gate` run (`50009971962`).
 
 ---
 
