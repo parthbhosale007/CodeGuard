@@ -113,27 +113,57 @@ def _github_headers() -> dict[str, str]:
     return headers
 
 
+def _resolve_ref_via_git_http(
+    owner: str, repo: str, requested_branch: Optional[str] = None
+) -> tuple[str, str]:
+    """Fallback: resolve (branch, commit_sha) via Git smart-HTTP info/refs (no REST API rate limit)."""
+    info_url = f"https://github.com/{owner}/{repo}.git/info/refs?service=git-upload-pack"
+    try:
+        res = requests.get(info_url, headers={"User-Agent": "git/2.40"}, timeout=10)
+    except requests.RequestException as exc:
+        raise RepoFetchError(f"Failed to contact GitHub: {exc}", status_code=502) from exc
+
+    if res.status_code in (401, 403, 404):
+        raise RepoFetchError(
+            f"Repository '{owner}/{repo}' was not found or is private (private repos are not supported).",
+            status_code=404,
+        )
+    if res.status_code != 200:
+        raise RepoFetchError(f"GitHub returned HTTP {res.status_code}.", status_code=502)
+
+    body = res.text
+    default_branch = "main"
+    symref_match = re.search(r"symref=HEAD:refs/heads/([^\s\x00]+)", body)
+    if symref_match:
+        default_branch = symref_match.group(1)
+
+    target_branch = (requested_branch or default_branch).strip()
+    ref_match = re.search(
+        rf"([0-9a-f]{{40}})\s+refs/heads/{re.escape(target_branch)}(?:\x00|\n|\r|$)",
+        body,
+    )
+    if not ref_match:
+        raise RepoFetchError(f"Branch '{target_branch}' not found in '{owner}/{repo}'.", status_code=404)
+
+    return target_branch, ref_match.group(1)
+
+
 def resolve_repo_ref(owner: str, repo: str, requested_branch: Optional[str] = None) -> tuple[str, str]:
     """Resolve (branch, commit_sha) for a public GitHub repository."""
     headers = _github_headers()
     repo_url = f"https://api.github.com/repos/{owner}/{repo}"
     try:
         res = requests.get(repo_url, headers=headers, timeout=10)
-    except requests.RequestException as exc:
-        raise RepoFetchError(f"Failed to contact GitHub API: {exc}", status_code=502) from exc
+    except requests.RequestException:
+        return _resolve_ref_via_git_http(owner, repo, requested_branch)
 
     if res.status_code == 404:
         raise RepoFetchError(
             f"Repository '{owner}/{repo}' was not found or is private (private repos are not supported).",
             status_code=404,
         )
-    if res.status_code == 403:
-        raise RepoFetchError(
-            "GitHub API rate limit exceeded. Configure GITHUB_TOKEN on the server to increase limits.",
-            status_code=429,
-        )
-    if res.status_code != 200:
-        raise RepoFetchError(f"GitHub API returned HTTP {res.status_code}.", status_code=502)
+    if res.status_code in (401, 403, 429) or res.status_code != 200:
+        return _resolve_ref_via_git_http(owner, repo, requested_branch)
 
     repo_meta = res.json()
     if repo_meta.get("private"):
@@ -143,19 +173,17 @@ def resolve_repo_ref(owner: str, repo: str, requested_branch: Optional[str] = No
     commit_url = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
     try:
         c_res = requests.get(commit_url, headers=headers, timeout=10)
-    except requests.RequestException as exc:
-        raise RepoFetchError(f"Failed to resolve branch '{branch}': {exc}", status_code=502) from exc
+    except requests.RequestException:
+        return _resolve_ref_via_git_http(owner, repo, branch)
 
     if c_res.status_code == 404:
         raise RepoFetchError(f"Branch '{branch}' not found in '{owner}/{repo}'.", status_code=404)
-    if c_res.status_code == 403:
-        raise RepoFetchError("GitHub API rate limit exceeded while resolving commit SHA.", status_code=429)
     if c_res.status_code != 200:
-        raise RepoFetchError(f"Could not resolve commit SHA for branch '{branch}'.", status_code=502)
+        return _resolve_ref_via_git_http(owner, repo, branch)
 
     commit_sha = c_res.json().get("sha", "")
     if not commit_sha:
-        raise RepoFetchError("GitHub API did not return a commit SHA.", status_code=502)
+        return _resolve_ref_via_git_http(owner, repo, branch)
 
     return branch, commit_sha
 
@@ -164,8 +192,6 @@ def download_repo_archive(owner: str, repo: str, commit_sha: str) -> bytes:
     """Download a repository tar.gz archive with strict size and timeout bounds."""
     tarball_url = f"https://codeload.github.com/{owner}/{repo}/tar.gz/{commit_sha}"
     headers = {"User-Agent": "CodeGuard-Scanner/1.0"}
-    if settings.github_token:
-        headers["Authorization"] = f"token {settings.github_token}"
 
     try:
         with requests.get(
