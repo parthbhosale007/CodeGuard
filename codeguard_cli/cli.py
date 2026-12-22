@@ -55,8 +55,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-def load_config(repo_root: Path) -> dict[str, Any]:
-    cfg_path = repo_root / CONFIG_FILENAME
+def load_config(repo_root: Path, config_path: Optional[str] = None) -> dict[str, Any]:
+    cfg_path = Path(config_path) if config_path else (repo_root / CONFIG_FILENAME)
     merged = dict(DEFAULT_CONFIG)
     if cfg_path.is_file():
         try:
@@ -64,7 +64,7 @@ def load_config(repo_root: Path) -> dict[str, Any]:
             if isinstance(user_cfg, dict):
                 merged.update(user_cfg)
         except (json.JSONDecodeError, OSError) as exc:
-            raise RuntimeError(f"Invalid {CONFIG_FILENAME}: {exc}") from exc
+            raise RuntimeError(f"Invalid config '{cfg_path}': {exc}") from exc
     return merged
 
 
@@ -273,7 +273,7 @@ def _print_terminal_report(
 def cmd_scan(args: argparse.Namespace) -> int:
     try:
         repo_root = find_repo_root()
-        cfg = load_config(repo_root)
+        cfg = load_config(repo_root, config_path=getattr(args, "config", None))
     except RuntimeError as exc:
         print(f"[CodeGuard] Error: {exc}", file=sys.stderr)
         return 1
@@ -429,6 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--files", nargs="*", help="Explicit file paths to scan instead of staged index")
     p_scan.add_argument("--deterministic-only", action="store_true", help="Run only local deterministic scanners (no network)")
     p_scan.add_argument("--api-url", default=None, help="Override configured CodeGuard API URL")
+    p_scan.add_argument("--config", default=None, help="Path to trusted .codeguard.json config file")
     p_scan.add_argument("--json", action="store_true", help="Output JSON report")
     p_scan.set_defaults(func=cmd_scan)
 

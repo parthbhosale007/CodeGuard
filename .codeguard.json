@@ -11,22 +11,99 @@
       "file_path": "frontend/fixtures/examples.json",
       "category": "hardcoded_secret",
       "cwe_id": "CWE-798",
-      "fingerprint": "ec9ca01177d50696",
+      "fingerprint": "8b935fac40b978e2",
       "justification": "Intentional synthetic nonfunctional credential fixture displayed as inert text in the Code Analyzer UI."
     },
     {
       "file_path": "frontend/fixtures/examples.json",
       "category": "sql_injection",
       "cwe_id": "CWE-89",
-      "fingerprint": "7f8b40b0c43d3cf1",
+      "fingerprint": "f39eda3a23258f75",
       "justification": "Intentional vulnerable Python demonstration fixture displayed as inert text in the Code Analyzer UI."
     },
     {
       "file_path": "frontend/fixtures/examples.json",
       "category": "command_execution",
       "cwe_id": "CWE-95",
-      "fingerprint": "7b00898060edda3f",
+      "fingerprint": "1d012805ffa3512a",
       "justification": "Intentional vulnerable JavaScript demonstration fixture displayed as inert text in the Code Analyzer UI."
+    },
+    {
+      "file_path": "tests/test_suppression_and_dom.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "8531b7608dd26496",
+      "justification": "Synthetic nonfunctional AWS key fixture in regression test verifying secret detection and narrow suppression."
+    },
+    {
+      "file_path": "tests/test_codeguard_core.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "c538fed9d9f0007e",
+      "justification": "Synthetic nonfunctional API key fixture in controlled security evaluation dataset."
+    },
+    {
+      "file_path": "tests/test_codeguard_core.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "b57fe574496c6a17",
+      "justification": "Synthetic nonfunctional API key assertion in secret redaction regression test."
+    },
+    {
+      "file_path": "tests/test_codeguard_core.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "b55095522f5d5588",
+      "justification": "Synthetic nonfunctional password fixture in controlled security evaluation dataset."
+    },
+    {
+      "file_path": "tests/test_codeguard_core.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "0c3b96dec65ab7cc",
+      "justification": "Synthetic nonfunctional password fixture in multi-severity evaluation dataset."
+    },
+    {
+      "file_path": "tests/test_codeguard_core.py",
+      "category": "sql_injection",
+      "cwe_id": "CWE-89",
+      "fingerprint": "1cab38df7d665825",
+      "justification": "Intentional vulnerable SQL string fixture placed past 2,000 chars to verify full-file repo scanning."
+    },
+    {
+      "file_path": "tests/test_git_e2e.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "3c530f74007edcb3",
+      "justification": "Synthetic nonfunctional AWS key fixture in disposable Git E2E commit-blocking test."
+    },
+    {
+      "file_path": "tests/test_git_e2e.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "3beea7856eaab79c",
+      "justification": "Synthetic nonfunctional AWS key fixture in disposable Git E2E unstaged-isolation test."
+    },
+    {
+      "file_path": "tests/test_suppression_and_dom.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "e04d540873bda326",
+      "justification": "Synthetic nonfunctional AWS/GitHub token fixture in comment/string secret-detection regression test."
+    },
+    {
+      "file_path": "tests/test_suppression_and_dom.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "2304f794bcb8e9d8",
+      "justification": "Synthetic nonfunctional AWS key fixture in content-bound fingerprint regression test."
+    },
+    {
+      "file_path": "tests/test_suppression_and_dom.py",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "f2b6ba37e7028be8",
+      "justification": "Synthetic nonfunctional AWS key fixture in content-bound fingerprint regression test."
     }
   ]
 }

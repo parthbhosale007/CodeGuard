@@ -87,9 +87,25 @@ jobs:
               Path("codeguard-ci-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
               sys.exit(0)
 
+          # Trust boundary: on pull_request, load approved suppressions from the protected base branch
+          # so untrusted PRs cannot modify .codeguard.json to suppress their own findings.
+          extra_args = []
+          if event == "pull_request":
+              base_ref = os.environ.get("GITHUB_BASE_REF", "main")
+              base_cfg = subprocess.run(
+                  ["git", "show", f"origin/{base_ref}:.codeguard.json"],
+                  capture_output=True,
+                  text=True,
+                  check=False,
+              )
+              if base_cfg.returncode == 0 and base_cfg.stdout.strip():
+                  trusted_cfg_path = Path(".codeguard.trusted.json")
+                  trusted_cfg_path.write_text(base_cfg.stdout, encoding="utf-8")
+                  extra_args = ["--config", str(trusted_cfg_path)]
+
           # Run CodeGuard deterministic scan (reuses shared policy & redacted findings)
           scan_proc = subprocess.run(
-              ["codeguard", "scan", "--deterministic-only", "--json", "--files", *changed],
+              ["codeguard", "scan", "--deterministic-only", "--json", *extra_args, "--files", *changed],
               capture_output=True,
               text=True,
               check=False,

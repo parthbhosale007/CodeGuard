@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -348,6 +349,250 @@ PATTERN_RULES: list[PatternRule] = [
 ]
 
 
+def _is_test_file(file_path: Optional[str]) -> bool:
+    if not file_path:
+        return False
+    norm = file_path.replace("\\", "/").lower()
+    parts = norm.split("/")
+    fname = parts[-1]
+    return (
+        "tests" in parts
+        or "test" in parts
+        or fname.startswith("test_")
+        or fname.endswith("_test.py")
+    )
+
+
+def _call_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _call_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else node.attr
+    return ""
+
+
+def _is_sql_string_expr(node: ast.AST) -> bool:
+    """Return True if an AST expression dynamically builds a SQL statement."""
+    sql_kw = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE)\b", re.IGNORECASE)
+
+    def _contains_sql_literal(n: ast.AST) -> bool:
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return bool(sql_kw.search(n.value))
+        for child in ast.iter_child_nodes(n):
+            if _contains_sql_literal(child):
+                return True
+        return False
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        return _contains_sql_literal(node)
+    if isinstance(node, ast.JoinedStr):
+        return _contains_sql_literal(node)
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+    ):
+        return _contains_sql_literal(node.func.value)
+    return False
+
+
+def scan_python_ast(code: str, file_path: Optional[str] = None) -> list[Finding]:
+    """
+    AST-based Python SAST to distinguish real executable calls/expressions
+    from regex definitions, docstrings, comments, and inert string literals.
+    Falls back to scan_patterns() if the snippet has a SyntaxError.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return scan_patterns(code, language="python", file_path=file_path)
+
+    lines = code.splitlines()
+    findings: list[Finding] = []
+
+    def _evidence_at(lineno: int) -> Optional[str]:
+        if 1 <= lineno <= len(lines):
+            safe, _ = redact_secrets(lines[lineno - 1].strip())
+            return safe[:240]
+        return None
+
+    def _add(
+        lineno: int,
+        end_lineno: Optional[int],
+        category: str,
+        severity: Severity,
+        title: str,
+        description: str,
+        remediation: str,
+        cwe_id: str,
+    ) -> None:
+        end_ln = end_lineno or lineno
+        lr = f"{lineno}-{end_ln}" if end_ln != lineno else str(lineno)
+        findings.append(
+            Finding(
+                category=category,
+                severity=severity,
+                title=title,
+                description=description,
+                file_path=file_path,
+                line_start=lineno,
+                line_end=end_ln,
+                line_range=lr,
+                evidence=_evidence_at(lineno),
+                remediation=remediation,
+                scanner_source="pattern_sast",
+                scanner_sources=["pattern_sast"],
+                cwe_id=cwe_id,
+            )
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = _call_name(node.func)
+            lineno = getattr(node, "lineno", 1)
+            end_lineno = getattr(node, "end_lineno", lineno)
+
+            # Eval / Exec
+            if name in {"eval", "exec"}:
+                _add(
+                    lineno, end_lineno,
+                    "command_execution", Severity.HIGH,
+                    "Dynamic code execution via eval/exec",
+                    "Dynamic evaluation of strings with eval() or exec() can lead to arbitrary code execution. (AST-EVAL-EXEC)",
+                    "Avoid eval/exec on untrusted data; use ast.literal_eval or explicit dispatch tables.",
+                    "CWE-95",
+                )
+
+            # OS command execution
+            elif name in {"os.system", "os.popen", "commands.getoutput"} or (
+                name in {"subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_output", "subprocess.check_call"}
+                and any(
+                    kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                    for kw in node.keywords
+                )
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "command_execution", Severity.HIGH,
+                    "Unsafe OS command execution",
+                    "Executing shell commands via os.system or subprocess with shell=True can allow command injection. (AST-CMD-SHELL)",
+                    "Use subprocess.run([...], shell=False) with an argument list and validate all inputs.",
+                    "CWE-78",
+                )
+
+            # Unsafe deserialization
+            elif name in {"pickle.load", "pickle.loads", "cPickle.load", "cPickle.loads", "marshal.load", "marshal.loads", "shelve.open"} or (
+                name == "yaml.load"
+                and not any(
+                    kw.arg == "Loader" and "SafeLoader" in _call_name(kw.value)
+                    for kw in node.keywords
+                )
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "unsafe_deserialization", Severity.HIGH,
+                    "Unsafe deserialization",
+                    "Deserializing untrusted data with pickle, marshal, or yaml.load without SafeLoader can execute arbitrary code. (AST-DESER)",
+                    "Use JSON, yaml.safe_load(), or signed/validated schemas instead of unsafe object deserialization.",
+                    "CWE-502",
+                )
+
+            # Disabled TLS verification
+            elif name == "ssl._create_unverified_context" or any(
+                kw.arg == "verify" and isinstance(kw.value, ast.Constant) and kw.value.value is False
+                for kw in node.keywords
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "insecure_pattern", Severity.HIGH,
+                    "TLS certificate verification disabled",
+                    "Disabling SSL/TLS certificate validation (verify=False) exposes traffic to man-in-the-middle attacks. (AST-TLS-NOVERIFY)",
+                    "Keep TLS certificate verification enabled (verify=True) and configure trusted CA bundles if needed.",
+                    "CWE-295",
+                )
+
+            # Weak hashes
+            elif name in {"hashlib.md5", "hashlib.sha1"}:
+                _add(
+                    lineno, end_lineno,
+                    "insecure_pattern", Severity.MEDIUM,
+                    "Weak cryptographic hash algorithm (MD5/SHA-1)",
+                    "MD5 and SHA-1 are cryptographically broken and unsuitable for passwords or integrity checks. (AST-WEAK-HASH)",
+                    "Use Argon2, bcrypt, or scrypt for passwords, and SHA-256 or SHA-3 for general hashing.",
+                    "CWE-327",
+                )
+
+            # Insecure tempfile.mktemp
+            elif name == "tempfile.mktemp":
+                _add(
+                    lineno, end_lineno,
+                    "insecure_pattern", Severity.MEDIUM,
+                    "Insecure temporary file creation (mktemp)",
+                    "tempfile.mktemp() is vulnerable to race conditions (TOCTOU). (AST-TEMPFILE-MKTEMP)",
+                    "Use tempfile.NamedTemporaryFile() or tempfile.TemporaryDirectory().",
+                    "CWE-377",
+                )
+
+            # Debug=True in app.run
+            elif name.endswith(".run") and any(
+                kw.arg == "debug" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in node.keywords
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "code_quality", Severity.MEDIUM,
+                    "Debug mode enabled",
+                    "Running web frameworks with debug=True in production can expose interactive debuggers. (AST-DEBUG-TRUE)",
+                    "Control debug mode via environment variables and disable it in production.",
+                    "CWE-489",
+                )
+
+            # SQL injection in execute/executemany/raw
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"execute", "executemany", "raw"}
+                and node.args
+                and _is_sql_string_expr(node.args[0])
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "sql_injection", Severity.HIGH,
+                    "Potential SQL injection via dynamic query construction",
+                    "SQL statement is constructed with string concatenation, interpolation, or .format() instead of parameterized queries. (AST-SQLI)",
+                    "Use parameterized queries / prepared statements (e.g., cursor.execute('SELECT ... WHERE id = ?', (val,))).",
+                    "CWE-89",
+                )
+
+        elif isinstance(node, ast.Assign):
+            lineno = getattr(node, "lineno", 1)
+            end_lineno = getattr(node, "end_lineno", lineno)
+            if (
+                any(isinstance(t, ast.Name) and t.id == "DEBUG" for t in node.targets)
+                and isinstance(node.value, ast.Constant)
+                and node.value.value is True
+            ):
+                _add(
+                    lineno, end_lineno,
+                    "code_quality", Severity.MEDIUM,
+                    "Debug mode enabled",
+                    "DEBUG = True in production can expose stack traces and configuration. (AST-DEBUG-TRUE)",
+                    "Control debug mode via environment variables and disable it in production.",
+                    "CWE-489",
+                )
+            elif _is_sql_string_expr(node.value):
+                _add(
+                    lineno, end_lineno,
+                    "sql_injection", Severity.HIGH,
+                    "Potential SQL injection via dynamic query construction",
+                    "SQL query string is constructed dynamically with concatenation or interpolation. (AST-SQLI)",
+                    "Use parameterized queries / prepared statements instead of string concatenation.",
+                    "CWE-89",
+                )
+
+    return findings
+
+
 def scan_patterns(
     code: str,
     language: str,
@@ -445,6 +690,8 @@ def scan_with_bandit(code: str, file_path: Optional[str] = None) -> list[Finding
 
         for item in data.get("results", []):
             test_id = item.get("test_id", "")
+            if test_id == "B101" and _is_test_file(file_path):
+                continue
             bandit_sev = BANDIT_SEVERITY_MAP.get(
                 str(item.get("issue_severity", "LOW")).upper(), Severity.LOW
             )
@@ -503,7 +750,10 @@ def run_deterministic_scans(
     findings: list[Finding] = []
 
     findings.extend(scan_secrets(code, file_path=file_path))
-    findings.extend(scan_patterns(code, language=language, file_path=file_path))
+    if language == "python":
+        findings.extend(scan_python_ast(code, file_path=file_path))
+    else:
+        findings.extend(scan_patterns(code, language=language, file_path=file_path))
 
     if language == "python":
         scanners_run.append("bandit")
@@ -513,13 +763,15 @@ def run_deterministic_scans(
 
 
 def compute_finding_fingerprint(finding: Finding) -> str:
-    """Compute a deterministic 16-char hex fingerprint for narrow suppression matching."""
+    """Compute a deterministic 16-char hex fingerprint bound to file, rule, line, and content."""
+    norm_evidence = " ".join((finding.evidence or "").split())
     raw = "|".join([
         finding.file_path or "",
         finding.category,
         finding.cwe_id or "",
         str(finding.line_start or 0),
         finding.title,
+        norm_evidence,
     ])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

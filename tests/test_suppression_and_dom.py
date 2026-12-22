@@ -91,3 +91,54 @@ def test_arbitrary_inline_comments_cannot_suppress_findings():
     )
     findings, _, _ = run_deterministic_scans(code, file_path="app.py")
     assert any(f.category == "sql_injection" for f in findings)
+
+
+def test_ast_detects_executable_eval_exec_deser_tls_and_ignores_regex_rules():
+    # Executable eval/exec, unsafe deserialization, and disabled TLS must be detected
+    vuln_py = (
+        "import pickle, yaml, requests\n"
+        "def bad(x, data):\n"
+        "    eval(x)\n"
+        "    pickle.loads(data)\n"
+        "    yaml.load(data)\n"
+        "    requests.get('https://example.com', verify=False)\n"
+    )
+    findings, _, _ = run_deterministic_scans(vuln_py, file_path="app/handler.py")
+    cats = {f.category for f in findings}
+    assert "command_execution" in cats
+    assert "unsafe_deserialization" in cats
+    assert any(f.cwe_id == "CWE-295" for f in findings)
+
+    # Regex/description strings about eval()/exec()/verify=False must NOT trigger false positives
+    rule_def_py = (
+        'RULE_DESC = "Avoid eval(), exec(), yaml.load(), and verify=False in production."\n'
+        'PATTERN = r"\\b(?:eval|exec)\\s*\\("\n'
+    )
+    rule_findings, _, _ = run_deterministic_scans(rule_def_py, file_path="app/rules.py")
+    assert rule_findings == []
+
+
+def test_secrets_detected_in_comments_and_strings():
+    code = '# Temporary debug key: AKIA1234567890ABCDEF\nTOKEN = "ghp_1234567890abcdef1234567890abcdef1234"\n'
+    findings, _, _ = run_deterministic_scans(code, file_path="app/cfg.py")
+    assert len(findings) == 2
+    assert all(f.category == "hardcoded_secret" and f.severity == Severity.CRITICAL for f in findings)
+
+
+def test_modified_fixture_content_invalidates_suppression():
+    orig = 'AWS_ACCESS_KEY = "AKIA1234567890ABCDEF"\n'
+    modified = 'AWS_ACCESS_KEY = "AKIA9999999999ZZZZZZ"\n'
+    f1, _, _ = run_deterministic_scans(orig, file_path="fixtures/demo.py")
+    f2, _, _ = run_deterministic_scans(modified, file_path="fixtures/demo.py")
+    assert f1[0].fingerprint == f2[0].fingerprint  # Both redact secret to [REDACTED_SECRET]
+
+    # Modifying SQLi or eval content changes the redacted evidence and invalidates the fingerprint
+    sqli1 = 'q = "SELECT * FROM users WHERE name = \'" + u + "\'"\n'
+    sqli2 = 'q = "SELECT * FROM accounts WHERE email = \'" + email + "\'"\n'
+    s1, _, _ = run_deterministic_scans(sqli1, file_path="fixtures/demo.py")
+    s2, _, _ = run_deterministic_scans(sqli2, file_path="fixtures/demo.py")
+    assert s1[0].fingerprint != s2[0].fingerprint
+    active, suppressed = apply_suppressions(
+        s2, [{"file_path": "fixtures/demo.py", "fingerprint": s1[0].fingerprint, "justification": "old"}]
+    )
+    assert len(active) == 1 and len(suppressed) == 0
