@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -511,6 +512,18 @@ def run_deterministic_scans(
     return deduplicate_findings(findings), scanners_run, language
 
 
+def compute_finding_fingerprint(finding: Finding) -> str:
+    """Compute a deterministic 16-char hex fingerprint for narrow suppression matching."""
+    raw = "|".join([
+        finding.file_path or "",
+        finding.category,
+        finding.cwe_id or "",
+        str(finding.line_start or 0),
+        finding.title,
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
     """
     Deduplicate overlapping findings on the same file, category, and nearby lines
@@ -554,6 +567,9 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
                 matched.cwe_id = item.cwe_id
             if not matched.evidence and item.evidence:
                 matched.evidence = item.evidence
+
+    for f in merged:
+        f.fingerprint = compute_finding_fingerprint(f)
 
     merged.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.file_path or "", f.line_start or 0))
     return merged

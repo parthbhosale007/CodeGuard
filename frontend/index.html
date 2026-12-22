@@ -745,13 +745,15 @@
 
         <div id="outputPanel">
           <!-- Empty state shown initially -->
+        </div>
+        <template id="emptyStateTpl">
           <div class="empty-state" id="emptyState">
             <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             </svg>
             <p>Paste your code on the left<br>and click <strong>Analyze Code</strong><br>to get an AI-powered review.</p>
           </div>
-        </div>
+        </template>
       </div>
 
     </div><!-- /workspace -->
@@ -790,61 +792,25 @@
 
     let activeController = null;
     let isAnalyzing = false;
+    let EXAMPLES = {};
 
-    const EXAMPLES = {
-      python_vuln: {
-        lang: 'python',
-        code: `import sqlite3
-import hashlib
+    async function loadExamples() {
+      try {
+        const res = await fetch('./fixtures/examples.json');
+        if (!res.ok) return;
+        EXAMPLES = await res.json();
+        if (EXAMPLES.python_vuln && !codeInput.value.trim()) {
+          codeInput.value = EXAMPLES.python_vuln.code;
+          updateLineNumbers();
+          updateCharCount();
+        }
+      } catch {
+        // Non-fatal: user can still paste code manually
+      }
+    }
 
-DB_PASSWORD = "admin123"   # ← hardcoded secret
-
-def get_user(username):
-    conn = sqlite3.connect("users.db")
-    cursor = conn.cursor()
-    # ← SQL injection risk
-    query = "SELECT * FROM users WHERE name = '" + username + "'"
-    cursor.execute(query)
-    return cursor.fetchone()
-
-def store_password(plain_text):
-    # ← storing plain-text password
-    conn = sqlite3.connect("users.db")
-    cursor = conn.cursor()
-    cursor.execute("INSERT INTO users (pw) VALUES (?)", (plain_text,))
-    conn.commit()`,
-      },
-      python_safe: {
-        lang: 'python',
-        code: `import sqlite3
-
-def get_user(conn: sqlite3.Connection, username: str):
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, username FROM users WHERE username = ?", (username,))
-    return cursor.fetchone()`,
-      },
-      js_vuln: {
-        lang: 'javascript',
-        code: `const cp = require("child_process");
-
-function listDir(userInput) {
-  cp.exec("ls " + userInput);
-}
-
-function renderBanner(msg) {
-  document.getElementById("banner").innerHTML = msg;
-}`,
-      },
-      secrets: {
-        lang: 'python',
-        code: `AWS_ACCESS_KEY = "AKIA1234567890ABCDEF"
-GROQ_API_KEY = "gsk_exampleSyntheticKey1234567890abcdef"`,
-      },
-    };
-
-    codeInput.value = EXAMPLES.python_vuln.code;
-    updateLineNumbers();
-    updateCharCount();
+    resetOutput();
+    loadExamples();
 
     function el(tag, className, text) {
       const node = document.createElement(tag);
@@ -976,27 +942,22 @@ GROQ_API_KEY = "gsk_exampleSyntheticKey1234567890abcdef"`,
     /* ── Reset output to empty state ─────────────────────────── */
     function resetOutput() {
       copyBtn.disabled = true;
-      outputPanel.innerHTML = `
-        <div class="empty-state" id="emptyState">
-          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          </svg>
-          <p>Paste your code on the left<br>and click <strong>Analyze Code</strong><br>to get an AI-powered review.</p>
-        </div>`;
+      const tpl = document.getElementById('emptyStateTpl');
+      outputPanel.replaceChildren(tpl.content.cloneNode(true));
     }
 
     /* ── Loading skeleton ────────────────────────────────────── */
     function showSkeleton() {
       copyBtn.disabled = true;
-      outputPanel.innerHTML = `
-        <div class="skeleton-wrap">
-          <div class="skeleton" style="height:36px;width:55%"></div>
-          <div class="skeleton" style="height:18px;width:80%"></div>
-          <div class="skeleton" style="height:18px;width:65%"></div>
-          <div class="skeleton" style="height:18px;width:72%"></div>
-          <div class="skeleton" style="height:18px;width:50%"></div>
-          <div class="skeleton" style="height:18px;width:68%"></div>
-        </div>`;
+      const wrap = el('div', 'skeleton-wrap');
+      const widths = ['55%', '80%', '65%', '72%', '50%', '68%'];
+      widths.forEach((w, idx) => {
+        const bar = el('div', 'skeleton');
+        bar.style.height = idx === 0 ? '36px' : '18px';
+        bar.style.width = w;
+        wrap.appendChild(bar);
+      });
+      outputPanel.replaceChildren(wrap);
     }
 
     /* ── Severity helpers ────────────────────────────────────── */

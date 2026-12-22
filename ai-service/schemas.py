@@ -56,6 +56,9 @@ class Finding(BaseModel):
     scanner_source: str = Field(..., min_length=1, max_length=120)
     scanner_sources: list[str] = Field(default_factory=list)
     cwe_id: Optional[str] = Field(default=None, max_length=32)
+    fingerprint: Optional[str] = Field(default=None, max_length=32)
+    suppressed: bool = Field(default=False)
+    suppression_justification: Optional[str] = Field(default=None, max_length=500)
 
 
 class CodeRequest(BaseModel):

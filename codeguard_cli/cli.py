@@ -22,7 +22,7 @@ from codeguard_cli.git_utils import (
     make_executable,
     read_staged_file,
 )
-from codeguard_cli.policy import PolicyDecision, SEVERITY_ORDER, evaluate_policy
+from codeguard_cli.policy import PolicyDecision, SEVERITY_ORDER, apply_suppressions, evaluate_policy
 
 
 # Ensure ai-service modules (scanners, schemas) are importable when installed from repo
@@ -225,6 +225,7 @@ def _call_remote_review(
 
 def _print_terminal_report(
     findings: list[Finding],
+    suppressed_findings: list[Finding],
     overall_severity: str,
     status: str,
     decision: PolicyDecision,
@@ -242,15 +243,22 @@ def _print_terminal_report(
         print(f"\n[ERROR] {error}")
 
     if findings:
-        print(f"\nFindings ({len(findings)}):")
+        print(f"\nActive Findings ({len(findings)}):")
         for idx, f in enumerate(findings, start=1):
             loc = f"{f.file_path}:{f.line_range}" if f.file_path and f.line_range else (f.file_path or "general")
             cwe = f" ({f.cwe_id})" if f.cwe_id else ""
             print(f"  {idx}. [{f.severity.value.upper()}] {f.title}{cwe}")
-            print(f"     Location: {loc}  |  Scanner: {f.scanner_source}")
+            print(f"     Location: {loc}  |  Scanner: {f.scanner_source}  |  Fingerprint: {f.fingerprint or '-'}")
             print(f"     Fix: {f.remediation}")
     else:
-        print("\nNo security vulnerabilities or quality issues detected.")
+        print("\nNo active security vulnerabilities or quality issues detected.")
+
+    if suppressed_findings:
+        print(f"\nSuppressed Findings ({len(suppressed_findings)}):")
+        for idx, f in enumerate(suppressed_findings, start=1):
+            loc = f"{f.file_path}:{f.line_range}" if f.file_path and f.line_range else (f.file_path or "general")
+            print(f"  {idx}. [{f.severity.value.upper()}] {f.title} ({loc}) [fp:{f.fingerprint}]")
+            print(f"     Justification: {f.suppression_justification}")
 
     print("-" * 64)
     if decision.allowed and decision.action == "allow_with_warnings":
@@ -359,7 +367,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 break
 
     deduped = deduplicate_findings(all_findings)
-    overall_sev = max_severity([f.severity for f in deduped]).value
+    active_findings, suppressed_findings = apply_suppressions(
+        deduped, cfg.get("suppressions", [])
+    )
+    overall_sev = max_severity([f.severity for f in active_findings]).value
 
     decision = evaluate_policy(
         severity=overall_sev,
@@ -378,13 +389,15 @@ def cmd_scan(args: argparse.Namespace) -> int:
             "reason": decision.reason,
             "scanned_files": scanned_files,
             "scanners_run": sorted(scanners_used),
-            "findings": [f.model_dump(mode="json") for f in deduped],
+            "findings": [f.model_dump(mode="json") for f in active_findings],
+            "suppressed_findings": [f.model_dump(mode="json") for f in suppressed_findings],
             "error": error_msg,
         }
         print(json.dumps(out, indent=2))
     else:
         _print_terminal_report(
-            findings=deduped,
+            findings=active_findings,
+            suppressed_findings=suppressed_findings,
             overall_severity=overall_sev,
             status=status,
             decision=decision,

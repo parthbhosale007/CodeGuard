@@ -111,6 +111,7 @@ jobs:
           sev = str(data.get("severity", "unknown")).upper()
           status = str(data.get("status", "unknown")).upper()
           findings = data.get("findings", [])
+          suppressed = data.get("suppressed_findings", [])
           scanned = data.get("scanned_files", [])
 
           lines = [
@@ -119,7 +120,8 @@ jobs:
               f"- **Status:** `{status}`",
               f"- **Overall Severity:** `{sev}`",
               f"- **Files Scanned:** `{len(scanned)}`",
-              f"- **Findings:** `{len(findings)}`",
+              f"- **Active Findings:** `{len(findings)}`",
+              f"- **Suppressed Findings:** `{len(suppressed)}`",
               f"- **Decision:** {data.get('reason', '')}",
               "",
           ]
@@ -132,7 +134,15 @@ jobs:
                       f"| `{str(f.get('severity', '')).upper()}` | `{loc}` | {f.get('title', '')} | `{f.get('cwe_id') or '-'}` | `{f.get('scanner_source', '')}` |"
                   )
           else:
-              lines.append("No security vulnerabilities detected in changed files.")
+              lines.append("No active security vulnerabilities detected in changed files.")
+
+          if suppressed:
+              lines.extend(["", "#### Suppressed Findings (Repository-Controlled)", "| Location | Finding | Fingerprint | Justification |", "| --- | --- | --- | --- |"])
+              for f in suppressed[:25]:
+                  loc = f"{f.get('file_path', '')}:{f.get('line_range', '')}".strip(":")
+                  lines.append(
+                      f"| `{loc}` | {f.get('title', '')} | `{f.get('fingerprint', '-')}` | {f.get('suppression_justification', '')} |"
+                  )
 
           md = "\n".join(lines)
           Path("codeguard-ci-summary.md").write_text(md, encoding="utf-8")

@@ -1,0 +1,32 @@
+{
+  "version": "1.0",
+  "mode": "deterministic",
+  "remote_ai_enabled": false,
+  "api_url": "https://codeguard-qid9.onrender.com",
+  "block_on": ["critical", "high"],
+  "warn_on": ["medium", "low"],
+  "fail_closed": true,
+  "suppressions": [
+    {
+      "file_path": "frontend/fixtures/examples.json",
+      "category": "hardcoded_secret",
+      "cwe_id": "CWE-798",
+      "fingerprint": "ec9ca01177d50696",
+      "justification": "Intentional synthetic nonfunctional credential fixture displayed as inert text in the Code Analyzer UI."
+    },
+    {
+      "file_path": "frontend/fixtures/examples.json",
+      "category": "sql_injection",
+      "cwe_id": "CWE-89",
+      "fingerprint": "7f8b40b0c43d3cf1",
+      "justification": "Intentional vulnerable Python demonstration fixture displayed as inert text in the Code Analyzer UI."
+    },
+    {
+      "file_path": "frontend/fixtures/examples.json",
+      "category": "command_execution",
+      "cwe_id": "CWE-95",
+      "fingerprint": "7b00898060edda3f",
+      "justification": "Intentional vulnerable JavaScript demonstration fixture displayed as inert text in the Code Analyzer UI."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "python_vuln": {
+    "lang": "python",
+    "code": "import sqlite3\nimport hashlib\n\nDB_PASSWORD = \"admin123\"   # <- synthetic demo credential\n\ndef get_user(username):\n    conn = sqlite3.connect(\"users.db\")\n    cursor = conn.cursor()\n    # <- SQL injection demo\n    query = \"SELECT * FROM users WHERE name = '\" + username + \"'\"\n    cursor.execute(query)\n    return cursor.fetchone()\n\ndef store_password(plain_text):\n    # <- storing plain-text password demo\n    conn = sqlite3.connect(\"users.db\")\n    cursor = conn.cursor()\n    cursor.execute(\"INSERT INTO users (pw) VALUES (?)\", (plain_text,))\n    conn.commit()"
+  },
+  "python_safe": {
+    "lang": "python",
+    "code": "import sqlite3\n\ndef get_user(conn: sqlite3.Connection, username: str):\n    cursor = conn.cursor()\n    cursor.execute(\"SELECT id, username FROM users WHERE username = ?\", (username,))\n    return cursor.fetchone()"
+  },
+  "js_vuln": {
+    "lang": "javascript",
+    "code": "const cp = require(\"child_process\");\n\nfunction listDir(userInput) {\n  cp.exec(\"ls \" + userInput);\n}\n\nfunction renderBanner(msg) {\n  document.getElementById(\"banner\").innerHTML = msg;\n}"
+  },
+  "secrets": {
+    "lang": "python",
+    "code": "AWS_ACCESS_KEY = \"AKIA1234567890ABCDEF\"\nGROQ_API_KEY = \"gsk_exampleSyntheticKey1234567890abcdef\""
+  }
+}
