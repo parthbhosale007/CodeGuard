@@ -443,6 +443,8 @@
       flex-direction: column;
       gap: 16px;
     }
+    #outputPanel > * { flex-shrink: 0; }
+    #outputPanel > .empty-state { flex: 1 0 auto; }
 
     /* Custom scrollbar — same as index.html */
     #outputPanel::-webkit-scrollbar { width: 6px; }
